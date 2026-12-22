@@ -14,7 +14,7 @@ from visible import ZH_SEARCH
 COMMENTS = {
     "xiaohongshu": '<div class="comments-container"><div class="parent-comment"><div class="comment-item"><span class="content"><span class="note-text">怎么用</span></span></div></div></div>',
     "douyin": '<div data-e2e="comment-item"><div data-e2e="comment-level-1">怎么用</div></div>',
-    "zhihu": '<div class="Comments-container"><div class="CommentItem-content">怎么用</div></div>',
+    "zhihu": '<div class="AnswerItem"><a href="/question/1/answer/2">回答</a><div class="Comments-container"><div class="CommentItem-content">怎么用</div></div></div>',
 }
 
 CARDS = {
@@ -42,6 +42,9 @@ def run():
                     opts = dict(keyword="耳机 & ANC",limit=3)
                     assert page.evaluate(ZH_SEARCH,opts)[0]["title"]=="地铁降噪"
                     assert page.evaluate(ZH_SEARCH,dict(opts,keyword="不同查询"))=="UNAVAILABLE"
+                    page.set_content(body.replace("/question/1/answer/2","https://zhuanlan.zhihu.com/p/43")
+                                     .replace("</h2>",'</h2><button>\ue011\n 15 条评论</button>'))
+                    assert page.evaluate(ZH_SEARCH,opts)[0]["comment_count"]=="15"
                     for content,code in [("请先登录","AUTH_REQUIRED"),("访问受限","ACCESS_DENIED"),
                                          ("请求频繁","RATE_LIMITED"),("安全验证","SECURITY_BLOCK")]:
                         page.set_content("<main>"+content+"</main>"+body)
@@ -68,6 +71,17 @@ def run():
                     assert page.evaluate(local.READ_COMMENTS,spec)==[]
                 page.set_content("<main>安全验证</main>" + COMMENTS[site])
                 assert page.evaluate(local.READ_COMMENTS,spec)=="SECURITY_BLOCK"
+                if site=="zhihu":
+                    article="https://zhuanlan.zhihu.com/p/43"
+                    page.goto(article)
+                    opts=local.spec(site,article,5)
+                    page.set_content('<div class="Comments-container"><div class="Editable"><div class="CommentContent">请输入评论</div></div>'
+                                     '<div class="CommentContent">请问怎么选</div><div class="Comments-replies"><div class="CommentContent">回复</div></div></div>')
+                    assert page.evaluate(local.READ_COMMENTS,opts)==["请问怎么选"]
+                    page.set_content('<div class="Comments-container">还没有评论，发表第一个评论吧</div>')
+                    assert page.evaluate(local.READ_COMMENTS,opts)=="EMPTY_RESULT"
+                    page.set_content('<div class="Comments-container">评论已关闭</div>')
+                    assert page.evaluate(local.READ_COMMENTS,opts)=="COMMENTS_CLOSED"
                 page.close()
                 print(site, "OK")
         finally:

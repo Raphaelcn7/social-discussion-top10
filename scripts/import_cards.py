@@ -23,7 +23,8 @@ def convert(data):
     for site, cards in data["sites"].items():
         if site not in SITES:
             raise ValueError("未知站点")
-        if isinstance(cards, str) and cards in ("AUTH_REQUIRED", "SECURITY_BLOCK", "RATE_LIMITED", "UNAVAILABLE"):
+        if isinstance(cards, str) and cards in ("AUTH_REQUIRED", "SECURITY_BLOCK", "RATE_LIMITED", "UNAVAILABLE",
+                                               "PAGE_NOT_READY", "ACCESS_DENIED","NO_VALID_CARDS"):
             report["sites"][site] = {"status": cards}
             continue
         if not isinstance(cards, list) or len(cards) > 30 or not all(isinstance(c, dict) for c in cards):

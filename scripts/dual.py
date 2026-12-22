@@ -75,7 +75,7 @@ def prepare(batches, extras=()):
             if row.get("sample_comments"):
                 add(row, False)
     # No raw comments, authors or private adapter fields in the ranking input.
-    fields = ("site", "id", "url", "likes", "comment_count", "excerpt", "title")
+    fields = ("site", "id", "url", "likes", "comment_count", "excerpt", "title", "selection_reason", "comment_status")
     report["items"] = [{k: row[k] for k in fields if k in row} for row in report["items"]]
     return dict(report=report, posts=posts, comments=comments, raw=dict(counts), supplements=sources)
 
@@ -178,7 +178,19 @@ def analyse(bundle, labels):
     order = ["优先核实", "可做差异化", "需扩样"]
     prospects = [d for d in demand if d["priority"] in order]
     prospects.sort(key=lambda d: (order.index(d["priority"]), -d["threads"], -d["count"], d["rank"]))
+    asked = {k for d in demand for k in d["ids"] if k.startswith("C")}
+    def metrics(rows):
+        qs = [r for r in rows if r["id"] in asked]
+        return dict(comments=len(rows), questions=len(qs), posts=len({r["parent"] for r in rows}),
+                    asking_posts=len({r["parent"] for r in qs}),
+                    rate=round(100*len(qs)/len(rows),2) if rows else None)
+    comments = bundle["comments"]
+    quality = dict(all=metrics(comments), primary=metrics([c for c in comments if not c["extra"]]),
+                   by_site={s:metrics([c for c in comments if posts[c["parent"]]["site"]==s]) for s in SITES},
+                   by_post={p:metrics([c for c in comments if c["parent"]==p])
+                            for p in dict.fromkeys(c["parent"] for c in comments)})
     result.update(coverage=coverage, supplements=bundle["supplements"], demands=demand[:10],
+                  quality=quality,
                   demand_count=len(demand), opportunities=prospects[:5],
                   questions=sum(d["comments"] for d in demand),
                   post_questions=sum(d["mentions"]-d["comments"] for d in demand),
@@ -193,6 +205,7 @@ def render(result):
     lines = [title, "", "## 内容热度榜", old, "## 用户需求榜", ""]
     for site, name in SITES.items():
         c = result["coverage"][site]
+        metric = result["quality"]["by_site"][site]
         info = (f"评论 {c['raw']} 条，去重后 {c['unique']} 条，覆盖 {c['posts']} 帖，"
                 f"其中 {c['extra']} 条来自补充样本。") if c["raw"] else "未取得评论，无法判断评论区需求。"
         site_info = result["sites"].get(site,{})
@@ -200,9 +213,16 @@ def render(result):
             info += f"本轮主样本中，同帖同文首次收录 {site_info['new_texts']} 条，历史重复 {site_info['repeat_texts']} 条。"
         if site_info.get("recent_skipped"):
             info += f"跳过近期已有评论的 {site_info['recent_skipped']} 帖。"
+        if metric["comments"]:
+            info += f"有效提问 {metric['questions']} 条（{metric['rate']:.1f}%），来自 {metric['asking_posts']} 帖。"
         lines.append(f"- {name}　{info}")
     for supplement in result["supplements"]:
         lines.append(f"- 补充来源　{escape(supplement['keyword'])}，{escape(supplement['time'])}。只补充评论。")
+    q = result["quality"]["primary"]
+    if q["comments"]:
+        lines += ["", f"主样本提问率为 {q['questions']}/{q['comments']}（{q['rate']:.1f}%）。"
+                  f"有评论的 {q['posts']} 帖中，{q['asking_posts']} 帖出现有效提问。"
+                  "分母包含夸赞和闲聊等全部去重评论，直接提问帖另计。"]
     lines += ["", f"识别出 {result['questions']} 条提问或求助评论、{result['post_questions']} 条直接提问帖，"
               f"合并为 {result['demand_count']} 类需求，最多展示前十。" if result["demands"]
               else "没有可核实的求助或提问，暂不排名。"]

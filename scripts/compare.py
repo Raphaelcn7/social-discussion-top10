@@ -65,6 +65,7 @@ def compare(rounds, aliases=None):
         counts = Counter(identity(k)[2] for k in comments)
         stats.append(dict(round=index,time=outcome["time"],candidates=len(ev["report"]["items"]),
                           comments=len(comments),by_site=dict(counts),fresh=len(current-seen),
+                          primary=outcome["quality"]["primary"],
                           repeated=len(current & seen),questions=outcome["questions"],
                           post_questions=outcome["post_questions"],new_questions=added["comment"],
                           new_posts=added["post"],first_topics=first))
@@ -79,13 +80,15 @@ def compare(rounds, aliases=None):
 
 def render(data):
     lines = [f"# {escape(data['keyword'])} · 跨轮复核", "",
-             "| 轮次 | 主样本 | 评论 | 首次收录 / 重复文本 | 提问评论 / 提问帖 | 新增提问证据 | 首次出现的需求 |",
-             "| --- | ---: | --- | ---: | ---: | ---: | --- |"]
+             "| 轮次 | 主样本 | 评论（含补查） | 主样本提问率 | 首次收录 / 重复文本 | 提问评论 / 提问帖 | 新增提问证据 | 首次出现的需求 |",
+             "| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |"]
     for r in data["rounds"]:
         sites = "、".join(f"{SITES[k]} {n}" for k,n in r["by_site"].items())
         names = "、".join(map(escape,r["first_topics"])) or "无"
+        p = r["primary"]
+        rate = f"{p['questions']}/{p['comments']}（{p['rate']:.1f}%）" if p["comments"] else "未取得"
         lines.append(f"| {r['round']} · {r['time'][:16].replace('T',' ')} | {r['candidates']} | {sites or '未取得'} | "
-                     f"{r['fresh']} / {r['repeated']} | {r['questions']} / {r['post_questions']} | "
+                     f"{rate} | {r['fresh']} / {r['repeated']} | {r['questions']} / {r['post_questions']} | "
                      f"{r['new_questions']+r['new_posts']} | {names} |")
     lines += ["", f"共 {data['unique_texts']} 条同帖去重文本，{data['distinct_questions']} 条独立提问证据（含直接提问帖）。"
               "按同帖同文、同一问题合并。同文不同人可能被合并，不能换算为提问人数。"

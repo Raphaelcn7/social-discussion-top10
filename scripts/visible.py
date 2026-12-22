@@ -16,7 +16,9 @@ READ_COMMENTS = r"""
   if (/拒绝访问|禁止访问|访问受限|暂时无法访问|访问被限制|Access Denied/i.test(body)) return 'ACCESS_DENIED';
   if (/登录后查看评论|请先登录|扫码登录|验证码登录|登录后才能|登录后可查看/.test(body) ||
       /\/(passport|login|signin)\b/.test(location.pathname)) return 'AUTH_REQUIRED';
-  if (location.protocol !== 'https:' || ![site+'.com','www.'+site+'.com'].includes(location.hostname))
+  const article=site==='zhihu' && /^\/p\/\d+$/.test(path);
+  const hosts=article?['zhuanlan.zhihu.com']:[site+'.com','www.'+site+'.com'];
+  if (location.protocol !== 'https:' || !hosts.includes(location.hostname))
     return 'UNAVAILABLE';
   const actual = location.pathname.replace(/\/$/,'');
   if (actual !== path && !(site==='xiaohongshu' && /^\/(explore|note|search_result)\//.test(actual)
@@ -24,7 +26,7 @@ READ_COMMENTS = r"""
   const selector = {
     xiaohongshu: '.comments-container .parent-comment > .comment-item .content .note-text, .comments-container .parent-comment > .comment-item > .comment-inner-container .content',
     douyin: '[data-e2e="comment-item"] [data-e2e="comment-level-1"], [data-e2e="comment-item"] [data-e2e="comment-content"], [data-e2e="comment-list"] [data-e2e="comment-level-1"]',
-    zhihu: '.Comments-container .CommentItem-content, .Comments-container [class*="CommentContent"]'
+    zhihu: '.Comments-container .CommentItem-content, .Comments-container .CommentContent'
   }[site];
   const comments = [];
   const used = new Set();
@@ -39,6 +41,15 @@ READ_COMMENTS = r"""
   }
   for (const item of nodes) {
     if (!item.getClientRects().length || item.closest('[hidden], [aria-hidden="true"], .reply-container, [data-e2e="comment-level-2"]')) continue;
+    if (site==='zhihu') {
+      if (item.closest('form, .Editable, [contenteditable], .CommentItem-reply, .NestComment--child, [data-level="2"], .Comments-replies')) continue;
+      if (item.parentElement?.closest('.CommentContent,.CommentItem-content')) continue;
+      const parent = item.closest('.AnswerItem');
+      if (!article && (!parent || parent.closest('.RelatedAnswers'))) continue;
+      if (!article && ![...parent.querySelectorAll('a[href]')].some(n=>{
+        try {return new URL(n.href,location.href).pathname===path} catch {return false}
+      })) continue;
+    }
     const root = item.closest('[data-e2e="comment-item"],.comment-item,.CommentItem') || item;
     if (used.has(root) || root.parentElement?.closest('[data-e2e="comment-item"]')) continue;
     const text = (item.innerText || '').trim();
@@ -46,6 +57,13 @@ READ_COMMENTS = r"""
     used.add(root);
     comments.push(text.slice(0,400));
     if (comments.length >= limit) break;
+  }
+  if (site==='zhihu' && !comments.length) {
+    const area = document.querySelector('.Comments-container');
+    const hint = area?.innerText || '';
+    if (/登录后(查看|阅读)评论|请先登录/.test(hint)) return 'AUTH_REQUIRED';
+    if (/暂时无法查看|评论已关闭|禁止评论|评论区已关闭/.test(hint)) return 'COMMENTS_CLOSED';
+    if (/还没有评论|暂无评论|暂时没有评论|目前没有评论/.test(hint)) return 'EMPTY_RESULT';
   }
   return comments;
 }
@@ -91,7 +109,7 @@ def owned_page(command, url):
 def evaluate(run, script, payload):
     raw = run("eval", f"({script})({json.dumps(payload)})").strip()
     if raw.strip('"') in ("AUTH_REQUIRED", "SECURITY_BLOCK", "RATE_LIMITED", "ACCESS_DENIED",
-                          "EMPTY_RESULT", "UNAVAILABLE", "NO_VALID_CARDS", "PAGE_NOT_READY"):
+                          "EMPTY_RESULT", "COMMENTS_CLOSED", "UNAVAILABLE", "NO_VALID_CARDS", "PAGE_NOT_READY"):
         raise RuntimeError(raw.strip('"'))
     try:
         return json.loads(raw)
@@ -101,7 +119,8 @@ def evaluate(run, script, payload):
 
 def opencli_comments(command, url, limit):
     with owned_page(command, url) as run:
-        payload = spec("douyin", url, limit)
+        site = "zhihu" if urlsplit(url).hostname == "zhuanlan.zhihu.com" else "douyin"
+        payload = spec(site, url, limit)
         rows = evaluate(run, READ_COMMENTS, payload)
         if rows == []:
             time.sleep(3)  # One local layout check; never reload the page.
@@ -135,11 +154,15 @@ ZH_SEARCH = r"""
     if(seen.has(url) || !/^https:\/\/(www\.zhihu\.com\/question\/\d+(\/answer\/\d+)?|zhuanlan\.zhihu\.com\/p\/\d+)\/?$/.test(url)) continue;
     const title=a.innerText.trim();
     if(!title) continue;
-    const votes=card.querySelector('.VoteButton--up')?.innerText?.match(/[\d,.]+[万亿]?/)?.[0] || null;
+    const votes=card.querySelector('.VoteButton--up')?.innerText?.replace(/\s+/g,'').match(/\d[\d,.]*[万亿]?/)?.[0] || null;
     const inner=card.querySelector('.RichContent-inner .RichText,.RichContent-inner');
     const excerpt=visible(inner)?inner.innerText.replace(/^[^\n：:]{1,32}：/,'').replace(/阅读全文\s*\u200b?$/,'').trim().slice(0,400):'';
-    const commentButton=[...card.querySelectorAll('button')].find(b=>visible(b)&&/^\s*[\d,.]+[万亿]?\s*条评论\s*$/.test(b.innerText));
-    const num=commentButton?.innerText?.match(/[\d,.]+[万亿]?/)?.[0] || null;
+    const controls=[...card.querySelectorAll('button,[role="button"],.ContentItem-action')].filter(visible);
+    const labels=controls.flatMap(b=>[b.innerText,b.getAttribute('aria-label'),b.getAttribute('title')])
+      .filter(Boolean).map(t=>t.normalize('NFKC').replace(/[\u200b-\u200f\ue000-\uf8ff]/g,'').trim());
+    const counts=labels.map(t=>t.match(/(?:^|[^\d,.])(\d[\d,]*(?:\.\d+)?[万亿]?)\s*条?\s*评论(?:$|\s)/)?.[1]
+      || t.match(/^评论\s*[(（]?\s*(\d[\d,]*(?:\.\d+)?[万亿]?)[)）]?$/)?.[1]);
+    const num=counts.find(Boolean) || (labels.some(t=>/^(暂无评论|还没有评论)$/.test(t))?'0':null);
     rows.push({url, title:title.slice(0,220), votes, excerpt, comment_count:num});
     seen.add(url);
     if (rows.length>=limit) break;
@@ -151,7 +174,7 @@ ZH_SEARCH = r"""
 """
 
 
-def zhihu_search(command, keyword, limit):
+def zhihu_search(command, keyword, limit, expanded=False):
     url = "https://www.zhihu.com/search?type=content&q=" + quote(keyword, safe="")
     with owned_page(command, url) as run:
         params = dict(keyword=keyword, limit=limit)
@@ -164,4 +187,12 @@ def zhihu_search(command, keyword, limit):
             rows = evaluate(run, ZH_SEARCH, params)
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             raise RuntimeError("BAD_RESPONSE")
+        if expanded and rows and len(rows)<limit:
+            # Use the same results page. Check for access prompts again before reading.
+            run("scroll", "down", "--amount", "1800")
+            time.sleep(2)
+            more = evaluate(run, ZH_SEARCH, params)
+            if not isinstance(more, list) or not all(isinstance(r, dict) for r in more):
+                raise RuntimeError("BAD_RESPONSE")
+            rows = list({r["url"]:r for r in rows+more}.values())
         return rows[:limit]

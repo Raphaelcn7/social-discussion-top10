@@ -11,7 +11,7 @@ import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from collect import CN, SITES, URLS, choose_posts, normalize
-from visible import READ_COMMENTS, spec
+from visible import READ_COMMENTS, ZH_SEARCH, spec
 from sampling import add_options, resolve, prefer_new
 from accounts import browser_dir, load
 from import_cards import convert
@@ -104,10 +104,14 @@ def read_page(page, site, keyword, limit):
             return "AUTH_REQUIRED"
         if re.search(r"/(captcha|verify|challenge)(/|$)", current.path):
             return "SECURITY_BLOCK"
-        rows = page.evaluate(READ, site)
+        rows = (page.evaluate(ZH_SEARCH,{"keyword":keyword,"limit":limit})
+                if site=="zhihu" else page.evaluate(READ, site))
         if isinstance(rows, str):
-            if rows == "EMPTY":
+            if rows in ("EMPTY","EMPTY_RESULT"):
+                rows="EMPTY"
                 break
+            if rows=="PAGE_NOT_READY":
+                continue
             return rows
         if not rows:
             continue
@@ -133,7 +137,8 @@ def read_details(page, site, cards, args, error_type):
         return []
     posts = prefer_new(normalize(site, cards), args.recent)
     if site == "zhihu":
-        posts = [p for p in posts if "/answer/" in p["url"]]
+        posts = [p for p in posts if ("/answer/" in p["url"] or "/p/" in p["url"]) and p.get("comment_count")!=0]
+    errors = []
     for post in choose_posts(posts, args.keyword, args.sample):
         url = post["url"]
         try:
@@ -144,16 +149,19 @@ def read_details(page, site, cards, args, error_type):
             else:
                 page.wait_for_timeout(3000)
                 comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
-                if site == "douyin" and comments == []:
+                if site in ("douyin","zhihu") and comments == []:
                     page.wait_for_timeout(3000)
                     comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
         except error_type:
             comments = "UNAVAILABLE"
         if not isinstance(comments, list) or not comments:
             reason = comments if isinstance(comments, str) else "NOT_VISIBLE"
-            return [f"{post['id']} comments {reason}"]
-        next(c for c in cards if c["url"] == url)["comments"] = comments[:args.comments]
-    return []
+            errors.append(f"{post['id']} comments {reason}")
+            if site=="zhihu" and reason in ("EMPTY_RESULT","COMMENTS_CLOSED","NOT_VISIBLE"):
+                continue
+            break
+        next(c for c in cards if c["url"] == post["_raw"])["comments"] = comments[:args.comments]
+    return errors
 
 
 def search(ctx, args, error_type):

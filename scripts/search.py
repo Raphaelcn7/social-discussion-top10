@@ -39,7 +39,8 @@ def invoke(name, item, sites, args, output):
         raise ValueError("此站使用 Agent 自带浏览器，请按 references/browser.md 读取")
     if getattr(args,"recent_file",None):
         command += ["--recent-file",str(args.recent_file)]
-    command += ["--sample",str(args.sample),"--comments",str(getattr(args,"comments",8)),
+    command += ["--sampling",getattr(args,"sampling","standard"),
+                "--sample",str(args.sample),"--comments",str(getattr(args,"comments",8)),
                 "--out",output,"--limit",str(args.limit),"--sites",*sites,"--",*tail]
     result = subprocess.run(command)
     if result.returncode in (0,2) and output.exists():
