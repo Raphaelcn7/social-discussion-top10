@@ -111,19 +111,12 @@ class DiscussionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             combine([a,dict(b,time="2026-01-02T12:00:00+08:00")])
 
-    def test_retry_generic_douyin_failure_only(self):
+    def test_stop_on_first_failure(self):
         args = argparse.Namespace(keyword="x", limit=3, sample=0, comments=0)
-        with patch.object(collect.time, "sleep") as pause:
-            for reason in ("AUTH_REQUIRED","SECURITY_BLOCK","RATE_LIMITED"):
-                with patch.object(collect, "run_cli", side_effect=RuntimeError(reason)) as run:
-                    self.assertEqual(collect.fetch([], "douyin", args)[0]["status"],reason)
-                    self.assertEqual(run.call_count,1)
-            pause.assert_not_called()
-            with patch.object(collect, "run_cli", side_effect=[RuntimeError("CLI_ERROR_1"),fake_search("douyin",3)]):
-                info, rows = collect.fetch([], "douyin",args)
-                self.assertTrue(info["retried"])
-                self.assertEqual(len(rows),3)
-                pause.assert_called_once_with(10)
+        for reason in ("AUTH_REQUIRED","SECURITY_BLOCK","RATE_LIMITED","CLI_ERROR_1"):
+            with patch.object(collect, "run_cli", side_effect=RuntimeError(reason)) as run:
+                self.assertEqual(collect.fetch([], "douyin", args)[0]["status"],reason)
+                self.assertEqual(run.call_count,1)
 
     def test_notes_match_topic(self):
         data = batch({"douyin":1})

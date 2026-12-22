@@ -31,12 +31,12 @@ def invoke(name, item, sites, args, output):
         command += [Path(__file__).with_name("local_browser.py"),"--account",name]
         tail = ["search",args.keyword]
     elif kind == "opencli":
-        command += [Path(__file__).with_name("collect.py"),"--profile",item["key"],
-                    "--sample",str(args.sample)]
+        command += [Path(__file__).with_name("collect.py"),"--profile",item["key"]]
         tail = [args.keyword]
     else:
         raise ValueError("此站使用 Agent 自带浏览器，请按 references/browser.md 读取")
-    command += ["--out",output,"--limit",str(args.limit),"--sites",*sites,"--",*tail]
+    command += ["--sample",str(args.sample),"--comments",str(getattr(args,"comments",8)),
+                "--out",output,"--limit",str(args.limit),"--sites",*sites,"--",*tail]
     result = subprocess.run(command)
     if result.returncode in (0,2) and output.exists():
         report = read_json(output)
@@ -53,6 +53,7 @@ def main():
     parser.add_argument("--sites",nargs="+",choices=SITES,default=list(SITES))
     parser.add_argument("--limit",type=int,choices=range(1,31),default=30)
     parser.add_argument("--sample",type=int,choices=range(6),default=2)
+    parser.add_argument("--comments",type=int,choices=range(11),default=8)
     parser.add_argument("--out",type=Path,required=True)
     args=parser.parse_args()
     if not args.keyword or len(args.keyword)>200 or args.out.exists():

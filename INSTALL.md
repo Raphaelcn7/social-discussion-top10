@@ -10,10 +10,10 @@
 
 ## 2. 获取并检查技能
 
-请自行下载对应的 [v1.1.0 发布文件](https://github.com/Raphaelcn7/social-discussion-top10/releases/tag/v1.1.0)，保存在新建的临时目录，核对 [SHA256SUMS.txt](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.1.0/SHA256SUMS.txt)。校验不一致则停止。解压后进入含 `SKILL.md` 的 `social-discussion-top10` 目录，先查看技能和安装脚本再运行。勿直接执行管道中的远程代码。
+请自行下载对应的 [v1.2.0 发布文件](https://github.com/Raphaelcn7/social-discussion-top10/releases/tag/v1.2.0)，保存在新建的临时目录，核对 [SHA256SUMS.txt](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.2.0/SHA256SUMS.txt)。校验不一致则停止。解压后进入含 `SKILL.md` 的 `social-discussion-top10` 目录，先查看技能和安装脚本再运行。勿直接执行管道中的远程代码。
 
-- [通用包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.1.0/social-discussion-top10.zip)
-- [WorkBuddy 包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.1.0/social-discussion-top10-workbuddy.zip)
+- [通用包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.2.0/social-discussion-top10.zip)
+- [WorkBuddy 包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.2.0/social-discussion-top10-workbuddy.zip)
 
 Windows 可用 `Invoke-WebRequest`、`Get-FileHash -Algorithm SHA256`、`Expand-Archive`。macOS 和 Linux 可用 `curl -fL`、`shasum -a 256` 或 `sha256sum`、`unzip`。同名文件夹已有不同版本时保留旧版，未经同意不要覆盖。
 
@@ -53,7 +53,7 @@ python -B -X utf8 scripts/setup_skill.py --agent codex --mode auto
 
 1. 执行 `python -B -X utf8 scripts/accounts.py list` 查当前别名和类型。有历史选择时先保留，按各站已选的账号使用，不自动换号。`browser` 模式下，若前面用了 `--login`，保持该进程运行并立刻告知用户在新窗口完成登录后关闭该窗口。首次安装未传 `--login` 时，在**已安装目录**，用安装器输出的 Python 执行 `python -B -X utf8 scripts/accounts.py login 默认`。专用窗口与用户日常浏览器相互独立。不要读取或代填账号密码、验证码。
 2. `agent` 或 `opencli` 模式下用实际执行任务的已授权浏览器打开[小红书](https://www.xiaohongshu.com/)、[抖音](https://www.douyin.com/)、[知乎](https://www.zhihu.com/)。已登录的站点无需重新登录。需要本人操作时统一告知，避免反复询问。
-3. 在客户端确认技能已被识别。按 `SKILL.md` 的相应模式，用用户给的主题或公开示例“降噪耳机”逐站做一次小样本搜索。专用浏览器及 OpenCLI 可用 `python -B -X utf8 scripts/search.py --limit 3 --sample 0 --out check.json -- 降噪耳机`。出现验证或限流就停止该站。区分文件就绪、浏览器可用、每个站点成功取得原帖三种状态。
+3. 在客户端确认技能已被识别。先说明[账号风险](references/connection.md#账号风险)。仅在平台允许的范围内按 `SKILL.md` 的相应模式，用用户给的主题或公开示例“降噪耳机”逐站做一次小样本搜索。专用浏览器及 OpenCLI 可用 `python -B -X utf8 scripts/search.py --limit 3 --sample 0 --out check.json -- 降噪耳机`。出现验证或限流就停止该站。区分文件就绪、浏览器可用、每个站点成功取得原帖三种状态。
 4. 用一句话交代安装位置和每站实际返回条数。若客户端需要新会话或手动启用，说明具体操作。提供“用三平台热议榜查降噪耳机”的示例，后续同一查榜对话收到关键词就直接查询。
 
 ## 安装器会改动什么

@@ -156,11 +156,14 @@ def markdown(result):
             msg = f"返回 {info['returned']} 条，去重后 {info['unique']} 条，纳入 {n} 条，其中 {obs} 条有互动数。"
             if info.get("method") == "browser":
                 msg += "依据站内搜索页可见内容。"
-            elif site == "douyin":
-                msg += "仅采集视频文案和点赞，未分析视频画面和评论。"
-            else:
-                msg += f"抽查正文 {info['excerpts']} 篇、评论 {info['sample_comments']} 条。"
+            if site == "douyin":
+                msg += "未分析视频画面。"
+            msg += f"抽查正文 {info['excerpts']} 篇、评论 {info['sample_comments']} 条。"
             errors = info.get("detail_errors", [])
+            for code, detail in (("SECURITY_BLOCK", "需验证"), ("AUTH_REQUIRED","需登录"),
+                                 ("RATE_LIMITED","限流"), ("NOT_VISIBLE","未见可读取的评论")):
+                if any(e.endswith(code) for e in errors):
+                    msg += f"{detail}，已停止该站详情读取。"
             if any(not e.endswith("comments EMPTY_RESULT") for e in errors):
                 msg += "部分详情未取到。"
             elif errors:

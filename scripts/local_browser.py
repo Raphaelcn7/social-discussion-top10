@@ -10,7 +10,8 @@ import sys
 import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from collect import CN, SITES, URLS
+from collect import CN, SITES, URLS, choose_posts, normalize
+from visible import READ_COMMENTS, spec
 from accounts import browser_dir, load
 from import_cards import convert
 from setup_skill import interpreter, state_dir
@@ -126,12 +127,39 @@ def read_page(page, site, keyword, limit):
     return [] if rows == "EMPTY" else "UNAVAILABLE"
 
 
+def read_details(page, site, cards, args, error_type):
+    if not args.sample or not args.comments or not isinstance(cards, list):
+        return []
+    posts = normalize(site, cards)
+    if site == "zhihu":
+        posts = [p for p in posts if "/answer/" in p["url"]]
+    for post in choose_posts(posts, args.keyword, args.sample):
+        url = post["url"]
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
+            if response and response.status >= 400:
+                comments = {401: "AUTH_REQUIRED", 403: "SECURITY_BLOCK",
+                            429: "RATE_LIMITED"}.get(response.status, "UNAVAILABLE")
+            else:
+                page.wait_for_timeout(3000)
+                comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
+        except error_type:
+            comments = "UNAVAILABLE"
+        if not isinstance(comments, list) or not comments:
+            reason = comments if isinstance(comments, str) else "NOT_VISIBLE"
+            return [f"{post['id']} comments {reason}"]
+        next(c for c in cards if c["url"] == url)["comments"] = comments[:args.comments]
+    return []
+
+
 def search(ctx, args, error_type):
     report = {"keyword": args.keyword, "time": datetime.now(CN).isoformat(timespec="seconds"), "sites": {}}
+    errors = {}
     for site in dict.fromkeys(args.sites):
         page = ctx.new_page()
         try:
             cards = read_page(page, site, args.keyword, args.limit)
+            errors[site] = read_details(page, site, cards, args, error_type)
         except error_type:
             cards = "UNAVAILABLE"
         finally:
@@ -140,6 +168,9 @@ def search(ctx, args, error_type):
         report["sites"][site] = cards
         print(SITES[site], len(cards) if isinstance(cards, list) else cards, flush=True)
     results = convert(report)
+    for site, failures in errors.items():
+        if failures:
+            results["sites"][site]["detail_errors"] = failures
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
@@ -169,6 +200,8 @@ def main():
     parser.add_argument("--account")
     parser.add_argument("--sites", nargs="+", choices=SITES, default=list(SITES))
     parser.add_argument("--limit", type=int, choices=range(1,31), default=30)
+    parser.add_argument("--sample", type=int, choices=range(6), default=2)
+    parser.add_argument("--comments", type=int, choices=range(11), default=8)
     args = parser.parse_args()
     if args.action == "search":
         if not (args.keyword or "").strip() or len(args.keyword)>200 or not args.out or args.out.exists():

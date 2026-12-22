@@ -10,6 +10,12 @@ import accounts
 from playwright.sync_api import sync_playwright
 from collect import normalize
 
+COMMENTS = {
+    "xiaohongshu": '<div class="comments-container"><div class="parent-comment"><div class="comment-item"><span class="content"><span class="note-text">怎么用</span></span></div></div></div>',
+    "douyin": '<div data-e2e="comment-item"><div data-e2e="comment-level-1">怎么用</div></div>',
+    "zhihu": '<div class="Comments-container"><div class="CommentItem-content">怎么用</div></div>',
+}
+
 CARDS = {
     "xiaohongshu": '<section class="note-item"><a href="/explore/123456789abcdef012345678?tmp=secret">'
                    '<span class="title">地铁降噪</span></a><span class="like-count">1.2万</span></section>',
@@ -35,6 +41,13 @@ def run():
                 assert page.evaluate(local.READ,site)=="SECURITY_BLOCK"
                 page.set_content("<main>请先登录</main>")
                 assert page.evaluate(local.READ,site)=="AUTH_REQUIRED"
+                page.goto(card["url"])
+                page.set_content(COMMENTS[site])
+                spec = local.spec(site, card["url"], 1)
+                assert page.evaluate(local.READ_COMMENTS,spec)==["怎么用"]
+                assert page.evaluate(local.READ_COMMENTS,dict(spec,path="/wrong"))=="UNAVAILABLE"
+                page.set_content("<main>安全验证</main>" + COMMENTS[site])
+                assert page.evaluate(local.READ_COMMENTS,spec)=="SECURITY_BLOCK"
                 page.close()
                 print(site, "OK")
         finally:

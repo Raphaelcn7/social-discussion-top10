@@ -5,7 +5,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from collect import CN, SITES, normalize
+from collect import CN, SITES, normalize, comments_for, sample_text
 from rank import read_json
 
 
@@ -31,11 +31,21 @@ def convert(data):
         items = normalize(site, cards)
         if cards and not items:
             raise ValueError(f"{site} 没有能识别的原帖，请核对标题与原帖链接")
+        aliases = {}
         for item in items:
-            item.pop("_raw")
+            url = item.pop("_raw")
+            match = next(c for c in cards if c.get("url") == url)
+            comments = match.get("comments", [])
+            if not isinstance(comments, list):
+                raise ValueError("comments 需填写实际采样的评论列表，不能用总数")
+            if comments:
+                item["sample_comments"] = comments_for(comments, aliases, len(comments))
+            if match.get("excerpt"):
+                item["excerpt"] = sample_text(match["excerpt"])
         report["sites"][site] = {"status": "OK" if items else "EMPTY_RESULT", "method": "browser",
-                                 "returned": len(cards), "unique": len(items), "excerpts": 0,
-                                 "sample_comments": 0}
+                                 "returned": len(cards), "unique": len(items),
+                                 "excerpts": sum("excerpt" in i for i in items),
+                                 "sample_comments": sum(len(i.get("sample_comments", [])) for i in items)}
         report["items"].extend(items)
     return report
 

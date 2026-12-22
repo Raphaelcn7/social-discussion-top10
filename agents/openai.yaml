@@ -1,4 +1,4 @@
 interface:
   display_name: "三平台热议榜"
-  short_description: "给一个关键词，汇总小红书、抖音、知乎讨论并按热度排出前十"
-  default_prompt: "用 $social-discussion-top10 查「降噪耳机」的三平台热议前十，附来源和热度依据。"
+  short_description: "汇总小红书、抖音、知乎内容与评论，分别排出热度、需求前十并分析选题机会"
+  default_prompt: "用 $social-discussion-top10 查「降噪耳机」的内容热度榜和用户需求榜，给出选题机会及原帖。"
