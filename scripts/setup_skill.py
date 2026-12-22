@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = ("SKILL.md", "references/browser.md", "references/connection.md", "references/accounts.md",
          "scripts/collect.py", "scripts/rank.py", "scripts/import_cards.py",
          "scripts/accounts.py", "scripts/search.py",
-         "scripts/dual.py", "scripts/visible.py", "references/analysis.md",
+         "scripts/dual.py", "scripts/visible.py", "scripts/sampling.py", "scripts/compare.py", "references/analysis.md",
          "scripts/setup_skill.py", "scripts/local_browser.py", "scripts/setup.ps1", "scripts/setup.sh")
 AGENTS = {"codex": ".agents/skills", "claude-code": ".claude/skills",
           "workbuddy": ".workbuddy/skills"}
@@ -152,7 +152,7 @@ def main():
         return 0
     files = install_files(target)
     print(json.dumps({"files": files, "skill": str(target)}, ensure_ascii=False), flush=True)
-    for helper in ("import_cards", "rank", "accounts", "search", "dual"):
+    for helper in ("import_cards", "rank", "accounts", "search", "dual", "compare"):
         subprocess.run([sys.executable, "-B", "-X", "utf8", target / f"scripts/{helper}.py", "--help"],
                        stdout=subprocess.DEVNULL, check=True, timeout=20)
     from accounts import initialize, summary, config_path, load

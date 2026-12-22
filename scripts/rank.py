@@ -154,14 +154,17 @@ def markdown(result):
             n = result["accepted"].get(site, 0)
             obs = result["observed"].get(site, 0)
             msg = f"返回 {info['returned']} 条，去重后 {info['unique']} 条，纳入 {n} 条，其中 {obs} 条有互动数。"
-            if info.get("method") == "browser":
+            if info.get("method") in ("browser","visible_search"):
                 msg += "依据站内搜索页可见内容。"
             if site == "douyin":
                 msg += "未分析视频画面。"
             msg += f"抽查正文 {info['excerpts']} 篇、评论 {info['sample_comments']} 条。"
+            if info.get("comment_candidates") == 0:
+                msg += "未见可抽查且显示正评论数的回答，未请求评论。"
             errors = info.get("detail_errors", [])
             for code, detail in (("SECURITY_BLOCK", "需验证"), ("AUTH_REQUIRED","需登录"),
-                                 ("RATE_LIMITED","限流"), ("NOT_VISIBLE","未见可读取的评论")):
+                                 ("RATE_LIMITED","限流"), ("NOT_VISIBLE","未见可读取的评论"),
+                                 ("ACCESS_DENIED","访问受限"), ("AUTH_OR_ACCESS","评论接口登录或权限受限")):
                 if any(e.endswith(code) for e in errors):
                     msg += f"{detail}，已停止该站详情读取。"
             if any(not e.endswith("comments EMPTY_RESULT") for e in errors):
@@ -169,7 +172,8 @@ def markdown(result):
             elif errors:
                 msg += f"有 {len(errors)} 篇抽查内容未返回评论。"
         else:
-            msg = {"AUTH_REQUIRED": "需登录或验证", "SECURITY_BLOCK": "需平台验证",
+            msg = {"AUTH_REQUIRED": "需登录", "SECURITY_BLOCK": "需平台验证",
+                   "ACCESS_DENIED":"访问受限","PAGE_NOT_READY":"未见可识别的搜索结果，登录状态未定",
                    "RATE_LIMITED": "限流", "TIMEOUT": "超时", "BRIDGE_OFFLINE": "浏览器未连接",
                    "PROFILE_NEEDED": "需指定浏览器配置", "EMPTY_RESULT": "未返回结果",
                    "UNAVAILABLE": "当前环境无法读取", "NO_VALID_CARDS": "无可核实的原帖"}.get(status, escape(status)) + "，未计入。"

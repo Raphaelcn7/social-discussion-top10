@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from collect import CN, SITES, URLS, choose_posts, normalize
 from visible import READ_COMMENTS, spec
+from sampling import add_options, resolve, prefer_new
 from accounts import browser_dir, load
 from import_cards import convert
 from setup_skill import interpreter, state_dir
@@ -130,7 +131,7 @@ def read_page(page, site, keyword, limit):
 def read_details(page, site, cards, args, error_type):
     if not args.sample or not args.comments or not isinstance(cards, list):
         return []
-    posts = normalize(site, cards)
+    posts = prefer_new(normalize(site, cards), args.recent)
     if site == "zhihu":
         posts = [p for p in posts if "/answer/" in p["url"]]
     for post in choose_posts(posts, args.keyword, args.sample):
@@ -143,6 +144,9 @@ def read_details(page, site, cards, args, error_type):
             else:
                 page.wait_for_timeout(3000)
                 comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
+                if site == "douyin" and comments == []:
+                    page.wait_for_timeout(3000)
+                    comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
         except error_type:
             comments = "UNAVAILABLE"
         if not isinstance(comments, list) or not comments:
@@ -168,6 +172,9 @@ def search(ctx, args, error_type):
         report["sites"][site] = cards
         print(SITES[site], len(cards) if isinstance(cards, list) else cards, flush=True)
     results = convert(report)
+    for site, info in results["sites"].items():
+        items = [i for i in results["items"] if i["site"]==site]
+        info["recent_skipped"] = len(items)-len(prefer_new(items,args.recent))
     for site, failures in errors.items():
         if failures:
             results["sites"][site]["detail_errors"] = failures
@@ -200,9 +207,10 @@ def main():
     parser.add_argument("--account")
     parser.add_argument("--sites", nargs="+", choices=SITES, default=list(SITES))
     parser.add_argument("--limit", type=int, choices=range(1,31), default=30)
-    parser.add_argument("--sample", type=int, choices=range(6), default=2)
-    parser.add_argument("--comments", type=int, choices=range(11), default=8)
-    args = parser.parse_args()
+    add_options(parser)
+    parser.add_argument("--recent-file", type=Path, help=argparse.SUPPRESS)
+    args = resolve(parser.parse_args())
+    args.recent = set(json.loads(args.recent_file.read_text("utf-8"))) if args.recent_file else set()
     if args.action == "search":
         if not (args.keyword or "").strip() or len(args.keyword)>200 or not args.out or args.out.exists():
             parser.error("需要 1 至 200 字的关键词和新的 --out 路径")

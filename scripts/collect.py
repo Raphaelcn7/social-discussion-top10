@@ -13,7 +13,8 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from visible import opencli_comments
+from visible import opencli_comments, zhihu_search
+from sampling import add_options, resolve, prefer_new
 
 SITES = {"xiaohongshu": "小红书", "douyin": "抖音", "zhihu": "知乎"}
 PREFIX = dict(zip(SITES, "XDZ"))
@@ -67,9 +68,10 @@ def run_cli(command, site, action, target, *options):
         for pattern, code in [
             ("multiple .*profiles|profile.*not connected|unknown profile", "PROFILE_NEEDED"),
             ("extension.*not connected|bridge.*not connected|daemon.*not reachable|not supported in Owl", "BRIDGE_OFFLINE"),
-            ("SECURITY_BLOCK|CAPTCHA|验证码|安全验证|风控|访问异常|risk control|HTTP 403", "SECURITY_BLOCK"),
+            ("SECURITY_BLOCK|CAPTCHA|验证码|安全验证|风控|访问异常|risk control", "SECURITY_BLOCK"),
+            ("HTTP 403|ACCESS_DENIED|拒绝访问|访问受限", "ACCESS_DENIED"),
             ("RATE_LIMIT|HTTP 429|too many requests|限流|过于频繁", "RATE_LIMITED"),
-            ("AUTH_REQUIRED|login wall|登录后|HTTP 40[13]|请登录", "AUTH_REQUIRED"),
+            ("AUTH_REQUIRED|login wall|登录后|HTTP 401|请登录", "AUTH_REQUIRED"),
             ("EMPTY_RESULT|NO_RESULTS", "EMPTY_RESULT"),
             ("timed out|timeout", "TIMEOUT"),
         ]:
@@ -133,7 +135,9 @@ def choose_posts(rows, keyword, sample):
         def value(entry):
             _, title, relevance, asking = entry
             repeated = len(title & seen) / len(title)
-            return relevance + (0.22 * asking - 0.35 * repeated if picked else 0)
+            penalty = 0.6 if re.search(r"(?i)\bAI|AI生成|人工智能生成", entry[0]["title"]) and "ai" not in keyword.lower() else 0
+            guide = bool(re.search("攻略|教程|指南|步骤|避坑|实测|经验|技巧|路线|机位|教学", entry[0]["title"]))
+            return relevance - penalty + 0.16 * guide + (0.22 * asking - 0.35 * repeated if picked else 0)
         best = max(pool, key=value)
         pool.remove(best)
         picked.append(best[0])
@@ -181,6 +185,20 @@ def enrich(command, site, items, sample, comments, keyword=""):
         return []
     failures = []
     aliases = {}
+    if site == "zhihu":
+        # Search already returned visible excerpts. Do not reload every answer for its body.
+        if comments:
+            for row in choose_posts(items, keyword, sample):
+                try:
+                    replies = run_cli(command, site, "answer-comments", row["url"],
+                                      "--limit", str(comments), "--replies-limit", "0")
+                    row["sample_comments"] = comments_for(replies, aliases, comments)
+                except RuntimeError as exc:
+                    code = "AUTH_OR_ACCESS" if str(exc) == "AUTH_REQUIRED" else str(exc)
+                    failures.append(f"{row['id']} answer-comments {code}")
+                    if code != "EMPTY_RESULT":
+                        break
+        return failures
     if site == "douyin":
         if comments:
             for row in choose_posts(items, keyword, sample):
@@ -194,34 +212,22 @@ def enrich(command, site, items, sample, comments, keyword=""):
                     failures.append(f"{row['id']} comments {exc}")
                     break
         return failures
-    available = [row for row in items if (parse_qs(urlsplit(row["_raw"]).query).get("xsec_token")
-                 if site == "xiaohongshu" else "/answer/" in row["url"])]
+    available = [row for row in items if parse_qs(urlsplit(row["_raw"]).query).get("xsec_token")]
     for row in choose_posts(available, keyword, sample):
-        if site == "xiaohongshu":
-            qs = parse_qs(urlsplit(row["_raw"]).query)
-            if not qs.get("xsec_token"):
-                continue
-            target = row["url"] + "?" + urlencode({k: qs[k][0] for k in ("xsec_token", "xsec_source") if qs.get(k)})
-            action, options, review = "note", [], "comments"
-        elif "/answer/" in row["url"]:
-            target = row["url"]
-            action, options, review = "answer-detail", ["--max-content", "420"], "answer-comments"
-        else:
-            continue
+        qs = parse_qs(urlsplit(row["_raw"]).query)
+        target = row["url"] + "?" + urlencode({k: qs[k][0] for k in ("xsec_token", "xsec_source") if qs.get(k)})
+        action = "note"
         try:
-            result = run_cli(command, site, action, target, *options)
-            data = ({v.get("field"): v.get("value") for v in result}
-                    if site == "xiaohongshu" else (result or [{}])[0])
+            result = run_cli(command, site, action, target)
+            data = {v.get("field"): v.get("value") for v in result}
             excerpt = sample_text(data.get("content"))
             if excerpt:
                 row["excerpt"] = excerpt
             if count(data.get("comments")):
                 row["comment_count"] = count(data["comments"])
-            if comments:
-                action = review
+            if comments and count(data.get("comments")) != 0:
+                action = "comments"
                 opts = ["--limit", str(comments)]
-                if site == "zhihu":
-                    opts += ["--replies-limit", "0"]
                 replies = run_cli(command, site, action, target, *opts)
                 row["sample_comments"] = comments_for(replies, aliases, comments)
         except RuntimeError as exc:
@@ -233,18 +239,36 @@ def enrich(command, site, items, sample, comments, keyword=""):
 
 def fetch(command, site, args):
     try:
-        raw = run_cli(command, site, "search", args.keyword, "--limit", str(args.limit))[:args.limit]
+        if site == "zhihu":
+            raw = zhihu_search(command, args.keyword, args.limit)
+        else:
+            raw = run_cli(command, site, "search", args.keyword, "--limit", str(args.limit))[:args.limit]
     except RuntimeError as exc:
         return {"status": str(exc)}, []
     items = normalize(site, raw)
     if not items:
         return {"status": "NO_VALID_CARDS" if raw else "EMPTY_RESULT", "returned": len(raw)}, []
-    failures = enrich(command, site, items, args.sample, args.comments, args.keyword)
+    eligible = prefer_new(items, getattr(args, "recent", set()))
+    skipped = len(items)-len(eligible)
+    if site == "zhihu":
+        cards = {r["url"]:r for r in raw}
+        for row in items:
+            card = cards[row["_raw"]]
+            if card.get("excerpt"):
+                row["excerpt"] = sample_text(card["excerpt"])
+            if count(card.get("comment_count")):
+                row["comment_count"] = count(card["comment_count"])
+        eligible = [r for r in eligible if r.get("comment_count") and "/answer/" in r["url"]]
+    failures = enrich(command, site, eligible, args.sample, args.comments, args.keyword)
     for item in items:
         item.pop("_raw")
     info = {"status": "OK", "returned": len(raw), "unique": len(items),
+            "recent_skipped":skipped,
             "excerpts": sum("excerpt" in i for i in items),
             "sample_comments": sum(len(i.get("sample_comments", [])) for i in items)}
+    if site == "zhihu":
+        info["method"] = "visible_search"
+        info["comment_candidates"] = len(eligible)
     if failures:
         info["detail_errors"] = failures
     return info, items
@@ -257,9 +281,10 @@ def main():
     parser.add_argument("--sites", nargs="+", choices=SITES, default=list(SITES))
     parser.add_argument("--profile", default=os.getenv("OPENCLI_PROFILE"))
     parser.add_argument("--limit", type=int, choices=range(1, 31), default=30)
-    parser.add_argument("--sample", type=int, choices=range(0, 6), default=2, help="每站按相关性与标题差异抽查的帖子数")
-    parser.add_argument("--comments", type=int, choices=range(0, 11), default=8, help="每篇抽查的评论数")
-    args = parser.parse_args()
+    add_options(parser)
+    parser.add_argument("--recent-file", type=Path, help=argparse.SUPPRESS)
+    args = resolve(parser.parse_args())
+    args.recent = set(json.loads(args.recent_file.read_text("utf-8"))) if args.recent_file else set()
     if not args.keyword or len(args.keyword) > 200 or "\0" in args.keyword:
         parser.error("请输入 1 至 200 个字符的关键词")
     if args.out.exists():

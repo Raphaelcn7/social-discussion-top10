@@ -9,6 +9,7 @@ import local_browser as local
 import accounts
 from playwright.sync_api import sync_playwright
 from collect import normalize
+from visible import ZH_SEARCH
 
 COMMENTS = {
     "xiaohongshu": '<div class="comments-container"><div class="parent-comment"><div class="comment-item"><span class="content"><span class="note-text">怎么用</span></span></div></div></div>',
@@ -37,6 +38,14 @@ def run():
                 rows = local.read_page(page,site,"耳机 & ANC",1)
                 card = normalize(site,rows)[0]
                 assert card["likes"]==12000 and card["title"]=="地铁降噪" and "secret" not in str(card)
+                if site=="zhihu":
+                    opts = dict(keyword="耳机 & ANC",limit=3)
+                    assert page.evaluate(ZH_SEARCH,opts)[0]["title"]=="地铁降噪"
+                    assert page.evaluate(ZH_SEARCH,dict(opts,keyword="不同查询"))=="UNAVAILABLE"
+                    for content,code in [("请先登录","AUTH_REQUIRED"),("访问受限","ACCESS_DENIED"),
+                                         ("请求频繁","RATE_LIMITED"),("安全验证","SECURITY_BLOCK")]:
+                        page.set_content("<main>"+content+"</main>"+body)
+                        assert page.evaluate(ZH_SEARCH,opts)==code
                 page.set_content("<main>请完成安全验证</main>")
                 assert page.evaluate(local.READ,site)=="SECURITY_BLOCK"
                 page.set_content("<main>请先登录</main>")
@@ -46,6 +55,17 @@ def run():
                 spec = local.spec(site, card["url"], 1)
                 assert page.evaluate(local.READ_COMMENTS,spec)==["怎么用"]
                 assert page.evaluate(local.READ_COMMENTS,dict(spec,path="/wrong"))=="UNAVAILABLE"
+                if site=="douyin":
+                    html = ('<section data-e2e="comment-list"><div data-e2e="comment-item">'
+                            '<div><div class="comment-item-info-wrap">昵称</div>'
+                            '<div><span>求操作步骤</span></div><div>昨天</div>'
+                            '<div class="comment-item-stats-container">回复</div></div>'
+                            '<div data-e2e="comment-item"><div data-e2e="comment-level-1">嵌套</div></div>'
+                            '</div></section>')
+                    page.set_content(html)
+                    assert page.evaluate(local.READ_COMMENTS,dict(spec,limit=8))==["求操作步骤"]
+                    page.set_content(html.replace("comment-item-stats-container","other"))
+                    assert page.evaluate(local.READ_COMMENTS,spec)==[]
                 page.set_content("<main>安全验证</main>" + COMMENTS[site])
                 assert page.evaluate(local.READ_COMMENTS,spec)=="SECURITY_BLOCK"
                 page.close()

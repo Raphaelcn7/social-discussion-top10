@@ -60,7 +60,8 @@ def prepare(batches, extras=()):
                 continue
             authors.add(actor)
             comments.append(dict(id=f"C{len(comments)+1:04d}", parent=pid, text=text, actor=actor,
-                                 reply=bool(value.get("reply")), extra=not primary))
+                                 reply=bool(value.get("reply")), extra=not primary,
+                                 seen_before=value.get("seen_before") if primary else None))
 
     for row in report["items"]:
         add(row, True)
@@ -161,6 +162,8 @@ def analyse(bundle, labels):
         else:
             priority = "优先核实"
         demand.append(dict(topic=name, ids=ids, count=n, mentions=len(ids), comments=ncomments,
+                           new_comments=sum(c.get("seen_before") is False for c in signals),
+                           repeat_comments=sum(c.get("seen_before") is True for c in signals),
                            askers=len(actors) if not unknown else None, known=len(actors), unknown=unknown,
                            threads=breadth, sites=dict(sites), extra=sum(c["extra"] for c in signals),
                            concentration=concentration, priority=priority, answers=answers, related=related,
@@ -192,6 +195,11 @@ def render(result):
         c = result["coverage"][site]
         info = (f"评论 {c['raw']} 条，去重后 {c['unique']} 条，覆盖 {c['posts']} 帖，"
                 f"其中 {c['extra']} 条来自补充样本。") if c["raw"] else "未取得评论，无法判断评论区需求。"
+        site_info = result["sites"].get(site,{})
+        if "new_texts" in site_info and c["raw"]:
+            info += f"本轮主样本中，同帖同文首次收录 {site_info['new_texts']} 条，历史重复 {site_info['repeat_texts']} 条。"
+        if site_info.get("recent_skipped"):
+            info += f"跳过近期已有评论的 {site_info['recent_skipped']} 帖。"
         lines.append(f"- {name}　{info}")
     for supplement in result["supplements"]:
         lines.append(f"- 补充来源　{escape(supplement['keyword'])}，{escape(supplement['time'])}。只补充评论。")
@@ -205,6 +213,8 @@ def render(result):
         people = str(d["askers"]) if d["askers"] is not None else (f"已识别 {d['known']}，其余未知" if d["known"] else "未知")
         links = " ".join(f"[{SITES[s['site']]} {s['id']}]({s['url'].replace('/search_result/', '/explore/')})" for s in d["sources"][:4])
         extra = f"（含补样 {d['extra']} 条）" if d["extra"] else ""
+        if d["repeat_comments"]:
+            extra += f"（含历史重复评论 {d['repeat_comments']} 条）"
         lines.append(f"| {d['rank']} | {escape(d['topic'])}{extra} | {d['count']} | {d['comments']} / "
                      f"{d['mentions']-d['comments']} | {people} | {d['threads']} 帖 · {links} |")
     lines += ["", "同帖相同文本在无法区分账号时合并，可能少计。每条只取一个主要诉求。能识别的站内同一账号每类计一次，"
