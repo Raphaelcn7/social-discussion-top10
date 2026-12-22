@@ -8,12 +8,14 @@ NAME = "social-discussion-top10"
 FILES = (
     "SKILL.md", "references/connection.md", "references/browser.md",
     "scripts/collect.py", "scripts/import_cards.py", "scripts/rank.py",
+    "scripts/setup_skill.py", "scripts/local_browser.py", "scripts/setup.ps1", "scripts/setup.sh",
+    "scripts/accounts.py", "scripts/search.py", "references/accounts.md",
 )
 WB = """display_name: 三平台热议榜
 display_name_en: Social Discussion Top 10
 description_zh: 按关键词汇总小红书、抖音和知乎讨论，给出热议话题前十与原帖。
 description_en: Rank the ten most discussed topics for a keyword on Xiaohongshu, Douyin and Zhihu with links.
-version: "1.0.0"
+version: "1.1.0"
 author: Raphaelcn7
 examples_zh:
   - 用三平台热议榜查降噪耳机，给我前十和原帖。

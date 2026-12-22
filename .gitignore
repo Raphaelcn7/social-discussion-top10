@@ -6,6 +6,9 @@ __pycache__/
 *.json
 *.log
 scripts/profile.txt
+profile/
+session-*/
+accounts.json
 dist/
 out/
 output/

@@ -1,0 +1,60 @@
+"""Local DOM smoke test. Intercept every request and use synthetic pages."""
+import sys
+import tempfile
+from unittest.mock import patch
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import local_browser as local
+import accounts
+from playwright.sync_api import sync_playwright
+from collect import normalize
+
+CARDS = {
+    "xiaohongshu": '<section class="note-item"><a href="/explore/123456789abcdef012345678?tmp=secret">'
+                   '<span class="title">地铁降噪</span></a><span class="like-count">1.2万</span></section>',
+    "douyin": '<ul data-e2e="scroll-list"><li><a href="/video/123"><span data-e2e="video-desc">地铁降噪</span>'
+              '</a><span data-e2e="video-like-count">1.2万</span></li></ul>',
+    "zhihu": '<div class="SearchResult-Card"><h2><a href="/question/1/answer/2">地铁降噪</a></h2>'
+             '<button class="VoteButton--up">赞同 1.2 万</button></div>',
+}
+
+
+def run():
+    channel = (local.state_dir() / "channel").read_text(encoding="ascii").strip()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=channel, chromium_sandbox=True)
+        try:
+            for site, body in CARDS.items():
+                page = browser.new_page()
+                page.route("**/*", lambda route: route.fulfill(content_type="text/html; charset=utf-8",body=body))
+                rows = local.read_page(page,site,"耳机 & ANC",1)
+                card = normalize(site,rows)[0]
+                assert card["likes"]==12000 and card["title"]=="地铁降噪" and "secret" not in str(card)
+                page.set_content("<main>请完成安全验证</main>")
+                assert page.evaluate(local.READ,site)=="SECURITY_BLOCK"
+                page.set_content("<main>请先登录</main>")
+                assert page.evaluate(local.READ,site)=="AUTH_REQUIRED"
+                page.close()
+                print(site, "OK")
+        finally:
+            browser.close()
+        with tempfile.TemporaryDirectory() as temp, patch.object(accounts,"state_dir",return_value=Path(temp)):
+            data=accounts.fresh()
+            accounts.add(data,"工作号")
+            for alias,expected in [("默认",None),("工作号",None),("默认","默认"),("工作号","工作号")]:
+                ctx=pw.chromium.launch_persistent_context(accounts.browser_dir(data,alias),
+                    channel=channel,headless=True,chromium_sandbox=True)
+                try:
+                    ctx.route("**/*",lambda route:route.fulfill(content_type="text/html",body="test"))
+                    page=ctx.new_page()
+                    page.goto("https://example.invalid/")
+                    assert page.evaluate("localStorage.getItem('test-alias')")==expected
+                    page.evaluate("name=>localStorage.setItem('test-alias',name)",alias)
+                finally:
+                    ctx.close()
+            print("Temporary profiles isolated across restarts")
+
+
+if __name__=="__main__":
+    run()
