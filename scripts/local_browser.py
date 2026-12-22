@@ -10,7 +10,7 @@ import sys
 import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from collect import CN, SITES, URLS, choose_posts, normalize
+from collect import CN, SITES, URLS, choose_posts, normalize, sample_threads
 from visible import READ_COMMENTS, ZH_SEARCH, spec
 from sampling import add_options, resolve, prefer_new
 from accounts import browser_dir, load
@@ -86,7 +86,7 @@ def matches_search(current, site, keyword):
     return not query_key or parse_qs(current.query).get(query_key) == [keyword]
 
 
-def read_page(page, site, keyword, limit):
+def read_page(page, site, keyword, limit, scroll_limit=4):
     url = search_url(site, keyword)
     response = page.goto(url, wait_until="domcontentloaded", timeout=35000)
     if response and response.status in (401, 403, 429):
@@ -123,7 +123,7 @@ def read_page(page, site, keyword, limit):
             if re.fullmatch(URLS[site], row["url"]):
                 seen.setdefault(row["url"], row)
         stale = stale+1 if len(seen) == before else 0
-        if len(seen) >= limit or stale >= 2 or scrolls >= 4:
+        if len(seen) >= limit or stale >= 2 or scrolls >= scroll_limit:
             break
         page.mouse.wheel(0, 1200)
         scrolls += 1
@@ -133,13 +133,10 @@ def read_page(page, site, keyword, limit):
 
 
 def read_details(page, site, cards, args, error_type):
-    if not args.sample or not args.comments or not isinstance(cards, list):
-        return []
-    posts = prefer_new(normalize(site, cards), args.recent)
-    if site == "zhihu":
-        posts = [p for p in posts if ("/answer/" in p["url"] or "/p/" in p["url"]) and p.get("comment_count")!=0]
-    errors = []
-    for post in choose_posts(posts, args.keyword, args.sample):
+    if not isinstance(cards, list):
+        return {}
+    posts = normalize(site, cards)
+    def read(post):
         url = post["url"]
         try:
             response = page.goto(url, wait_until="domcontentloaded", timeout=25000)
@@ -151,27 +148,39 @@ def read_details(page, site, cards, args, error_type):
                 comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
                 if site in ("douyin","zhihu") and comments == []:
                     page.wait_for_timeout(3000)
-                    comments = page.evaluate(READ_COMMENTS, spec(site, url, args.comments))
+                    comments = page.evaluate(READ_COMMENTS, dict(spec(site, url, args.comments),final=True))
         except error_type:
             comments = "UNAVAILABLE"
-        if not isinstance(comments, list) or not comments:
-            reason = comments if isinstance(comments, str) else "NOT_VISIBLE"
-            errors.append(f"{post['id']} comments {reason}")
-            if site=="zhihu" and reason in ("EMPTY_RESULT","COMMENTS_CLOSED","NOT_VISIBLE"):
-                continue
-            break
+        if not isinstance(comments, list):
+            raise RuntimeError(comments if isinstance(comments,str) else "UNAVAILABLE")
         next(c for c in cards if c["url"] == post["_raw"])["comments"] = comments[:args.comments]
-    return errors
+        return comments
+    if site in ("zhihu","douyin"):
+        info = sample_threads(site,posts,args,read)
+        info["selection"] = {p["id"]:p["selection_reason"] for p in posts if p.get("comment_status")}
+        return info
+    eligible = prefer_new(posts, args.recent)
+    info = {"recent_skipped":len(posts)-len(eligible)}
+    if args.comments:
+        for post in choose_posts(eligible, args.keyword, args.sample):
+            try:
+                if not read(post):
+                    raise RuntimeError("NOT_VISIBLE")
+            except RuntimeError as exc:
+                info["detail_errors"] = [f"{post['id']} comments {exc}"]
+                break
+    return info
 
 
 def search(ctx, args, error_type):
     report = {"keyword": args.keyword, "time": datetime.now(CN).isoformat(timespec="seconds"), "sites": {}}
-    errors = {}
+    details = {}
     for site in dict.fromkeys(args.sites):
         page = ctx.new_page()
         try:
-            cards = read_page(page, site, args.keyword, args.limit)
-            errors[site] = read_details(page, site, cards, args, error_type)
+            scrolls = int(args.sampling=="expanded") if site=="zhihu" else 4
+            cards = read_page(page,site,args.keyword,args.limit,scrolls)
+            details[site] = read_details(page, site, cards, args, error_type)
         except error_type:
             cards = "UNAVAILABLE"
         finally:
@@ -180,12 +189,13 @@ def search(ctx, args, error_type):
         report["sites"][site] = cards
         print(SITES[site], len(cards) if isinstance(cards, list) else cards, flush=True)
     results = convert(report)
-    for site, info in results["sites"].items():
-        items = [i for i in results["items"] if i["site"]==site]
-        info["recent_skipped"] = len(items)-len(prefer_new(items,args.recent))
-    for site, failures in errors.items():
-        if failures:
-            results["sites"][site]["detail_errors"] = failures
+    for site, info in details.items():
+        selection = info.pop("selection",{})
+        results["sites"][site].update(info)
+        for item in results["items"]:
+            if item["id"] in selection:
+                item["selection_reason"] = selection[item["id"]]
+                item["comment_status"] = info["comment_checks"][item["id"]]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)

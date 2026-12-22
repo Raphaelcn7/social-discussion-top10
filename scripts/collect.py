@@ -133,7 +133,11 @@ def grams(text):
 
 def choose_posts(rows, keyword, sample):
     """Select whole posts before reading any replies. Never filter individual comments by intent."""
-    query = grams(keyword)
+    # Shared question words should not make two unrelated topics look similar.
+    parts = re.split(r"请问|怎么|如何|怎样|哪[里儿个]|有哪些|有什么|是否|能不能|可不可以|求推荐",keyword)
+    subject = set().union(*(grams(p) for p in parts if len(re.sub(r"[\W_]","",p))>=2))
+    query = subject or grams(keyword)
+    terms = set(re.findall(r"[\u4e00-\u9fff]", "".join(query)))
     creative_query = re.search(r"(?i)(?<![a-z])AI(?![a-z])|生成|模型|人工智能|合成|生图",keyword)
     pool = []
     for row in rows:
@@ -170,21 +174,41 @@ def choose_posts(rows, keyword, sample):
             score -= .20
         if re.search(r"私信我|加微信|限时福利|扫码领取|关注有礼|评论区扣",text):
             score -= .50
-        available = bool(row.get("comment_count"))
-        if available:
-            score += .14
-        # A shown count is stronger evidence than an unknown one, never a demand score.
-        pool.append((row,tokens,name,score,available))
+        # Comment counts inform availability, not the demand ranking. A weak match
+        # must not win solely because it is the only card displaying a count.
+        if row.get("site") in ("douyin","zhihu"):
+            if len(query)>=4 and context <= 1/len(query):
+                score -= .25
+            if re.search(r"请问|求教|求推荐|怎么办|没法|怎么选|怎么走|从哪|在哪|能否|需要|预算|限额|费用|档期|价格|几点|预约|门槛|参数|地址|避开|避坑|错峰",main):
+                score += .20
+            if row["site"]=="zhihu":
+                if "/answer/" in row.get("url","") and re.search(r"怎么|如何|哪|能否|求|[?？]",main):
+                    score += .17
+                if re.search(r"公众号|加群|转发抽奖|私聊领取|扫码",text):
+                    score -= .55
+                if re.search(r"全攻略|太美|好看|秒变|一招|必看",main) and len(cues)<=1:
+                    score -= .10
+            elif not cues and not (query & grams(main)):
+                score -= .16
+        n = row.get("comment_count") or 0
+        if n:
+            score += .28 + .16*min(1,n/6)
+            # Chinese titles often separate the key words. Reward activity on
+            # practical sources corroborated by the excerpt. Saturate early.
+            if (row.get("site")=="zhihu" and cues and overlap and len(terms)>=4
+                    and len(terms.intersection(text))/len(terms) >= .75):
+                score += .24*min(n,4)/4
+        pool.append((row,tokens,name,score))
     picked, covered, prior = [], set(), []
     while pool and len(picked)<sample:
         def value(entry):
-            _, tokens, name, score, available = entry
+            _, tokens, name, score = entry
             similarity = max((len(tokens & s)/len(tokens | s) for s in prior), default=0)
             # Repeating a broad intent costs one cue bonus. Penalize near-copy titles more.
-            return (available, score - .5*similarity - .08*(name in covered))
+            return score - .5*similarity - .08*(name in covered)
         best = max(pool,key=value)
         pool.remove(best)
-        row,tokens,name,score,available = best
+        row,tokens,name,score = best
         if any(len(tokens & s)/len(tokens | s)>.87 for s in prior):
             continue
         row["selection_reason"]=name
@@ -212,9 +236,9 @@ def normalize(site, rows):
             likes = None
         author = clean(row.get("author_url") or row.get("author"))
         item = dict(site=site, title=title, url=url, likes=likes, _raw=raw, _author=author)
+        if site in ("zhihu","douyin") and count(row.get("comment_count")) is not None:
+            item["comment_count"]=count(row["comment_count"])
         if site=="zhihu":
-            if count(row.get("comment_count")) is not None:
-                item["comment_count"]=count(row["comment_count"])
             if row.get("excerpt"):
                 item["excerpt"]=sample_text(row["excerpt"])
         if site == "xiaohongshu" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("published_at", ""))):
@@ -234,52 +258,65 @@ def normalize(site, rows):
     return unique
 
 
-def enrich(command, site, items, sample, comments, keyword=""):
+SOFT_MISSES = ("EMPTY_RESULT", "COMMENTS_CLOSED", "NOT_VISIBLE")
+
+
+def sample_threads(site, items, args, read):
+    """Shared budget, access guards and diagnostics for browser and CLI readers."""
+    eligible = prefer_new(items, getattr(args, "recent", set()))
+    info = {"recent_skipped":len(items)-len(eligible), "comment_checks":{}}
+    eligible = [p for p in eligible if p.get("comment_count") != 0 and
+                (site!="zhihu" or "/answer/" in p["url"] or "/p/" in p["url"])]
+    info["comment_candidates"] = len(eligible)
+    if not args.sample or not args.comments:
+        return info
+    chosen = choose_posts(eligible,args.keyword,args.sample)
+    if site=="zhihu" and getattr(args,"reserve_zhihu",False):
+        # If confirmed fresh sources are scarce, keep at least one primary slot
+        # before considering a separately authorized supplemental search.
+        known = [p for p in eligible if p.get("comment_count")]
+        confirmed = choose_posts(known,args.keyword,args.sample)
+        info["confirmed_sources"] = len(confirmed)
+        if len(confirmed)<args.sample:
+            chosen = chosen[:max(1,len(confirmed))]
+    aliases = {}
+    misses = int(site=="zhihu" and getattr(args,"previous_blank",False))
+    for row in chosen:
+        try:
+            replies = read(row)
+            row["sample_comments"] = comments_for(replies, aliases, args.comments)
+            code = "OK" if row["sample_comments"] else "NOT_VISIBLE"
+        except RuntimeError as exc:
+            code = str(exc)
+        row["comment_status"] = code
+        info["comment_checks"][row["id"]] = code
+        if code != "OK":
+            info.setdefault("detail_errors",[]).append(f"{row['id']} comments {code}")
+        misses = misses+1 if code=="NOT_VISIBLE" else 0
+        if code!="OK" and code not in SOFT_MISSES:
+            info["detail_stop"] = code
+            break
+        if misses >= 2:
+            info["detail_stop"] = "REPEATED_NOT_VISIBLE"
+            break
+    for row in eligible:
+        if "comment_status" not in row:
+            row.pop("selection_reason",None)
+    return info
+
+
+def enrich_notes(command, items, sample, comments, keyword):
     if not sample:
         return []
     failures = []
     aliases = {}
-    if site == "zhihu":
-        if comments:
-            for row in choose_posts(items, keyword, sample):
-                article = "/p/" in row["url"]
-                try:
-                    if article:
-                        replies = opencli_comments(command, row["url"], comments)
-                    else:
-                        replies = run_cli(command, site, "answer-comments", row["url"],
-                                          "--limit", str(comments), "--replies-limit", "0")
-                    row["sample_comments"] = comments_for(replies, aliases, comments)
-                    row["comment_status"] = "OK" if row["sample_comments"] else "NOT_VISIBLE"
-                    if not row["sample_comments"]:
-                        failures.append(f"{row['id']} comments NOT_VISIBLE")
-                except RuntimeError as exc:
-                    code = "AUTH_OR_ACCESS" if not article and str(exc) == "AUTH_REQUIRED" else str(exc)
-                    row["comment_status"]=code
-                    failures.append(f"{row['id']} comments {code}")
-                    if code not in ("EMPTY_RESULT","COMMENTS_CLOSED"):
-                        break
-        return failures
-    if site == "douyin":
-        if comments:
-            for row in choose_posts(items, keyword, sample):
-                try:
-                    texts = opencli_comments(command, row["url"], comments)
-                    row["sample_comments"] = comments_for(texts, aliases, comments)
-                    if not texts:
-                        failures.append(f"{row['id']} comments NOT_VISIBLE")
-                        break
-                except RuntimeError as exc:
-                    failures.append(f"{row['id']} comments {exc}")
-                    break
-        return failures
     available = [row for row in items if parse_qs(urlsplit(row["_raw"]).query).get("xsec_token")]
     for row in choose_posts(available, keyword, sample):
         qs = parse_qs(urlsplit(row["_raw"]).query)
         target = row["url"] + "?" + urlencode({k: qs[k][0] for k in ("xsec_token", "xsec_source") if qs.get(k)})
         action = "note"
         try:
-            result = run_cli(command, site, action, target)
+            result = run_cli(command, "xiaohongshu", action, target)
             data = {v.get("field"): v.get("value") for v in result}
             excerpt = sample_text(data.get("content"))
             if excerpt:
@@ -289,7 +326,7 @@ def enrich(command, site, items, sample, comments, keyword=""):
             if comments and count(data.get("comments")) != 0:
                 action = "comments"
                 opts = ["--limit", str(comments)]
-                replies = run_cli(command, site, action, target, *opts)
+                replies = run_cli(command, "xiaohongshu", action, target, *opts)
                 row["sample_comments"] = comments_for(replies, aliases, comments)
         except RuntimeError as exc:
             failures.append(f"{row['id']} {action} {exc}")
@@ -309,24 +346,32 @@ def fetch(command, site, args):
     items = normalize(site, raw)
     if not items:
         return {"status": "NO_VALID_CARDS" if raw else "EMPTY_RESULT", "returned": len(raw)}, []
-    eligible = prefer_new(items, getattr(args, "recent", set()))
-    skipped = len(items)-len(eligible)
-    if site == "zhihu":
-        eligible = [r for r in eligible if r.get("comment_count") != 0 and
-                    ("/p/" in r["url"] or "/answer/" in r["url"])]
-    failures = enrich(command, site, eligible, args.sample, args.comments, args.keyword)
+    if site in ("zhihu","douyin"):
+        def read(row):
+            if site=="douyin" or "/p/" in row["url"]:
+                return opencli_comments(command,row["url"],args.comments)
+            try:
+                return run_cli(command,site,"answer-comments",row["url"],
+                               "--limit",str(args.comments),"--replies-limit","0")
+            except RuntimeError as exc:
+                if str(exc)=="AUTH_REQUIRED":
+                    raise RuntimeError("AUTH_OR_ACCESS") from None
+                raise
+        details = sample_threads(site,items,args,read)
+    else:
+        eligible = prefer_new(items,getattr(args,"recent",set()))
+        details = {"recent_skipped":len(items)-len(eligible)}
+        failures = enrich_notes(command,eligible,args.sample,args.comments,args.keyword)
+        if failures:
+            details["detail_errors"] = failures
     for item in items:
         item.pop("_raw")
     info = {"status": "OK", "returned": len(raw), "unique": len(items),
-            "recent_skipped":skipped,
+            **details,
             "excerpts": sum("excerpt" in i for i in items),
             "sample_comments": sum(len(i.get("sample_comments", [])) for i in items)}
     if site == "zhihu":
         info["method"] = "visible_search"
-        info["comment_candidates"] = len(eligible)
-        info["comment_checks"] = {i["id"]:i["comment_status"] for i in items if "comment_status" in i}
-    if failures:
-        info["detail_errors"] = failures
     return info, items
 
 

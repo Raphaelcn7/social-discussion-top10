@@ -2,12 +2,18 @@
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
+from unittest.mock import Mock
+import json
+import tempfile
 import sys
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "scripts"))
 import collect
 import dual
+import sampling
+import search
+import local_browser
 from rank import markdown, rank, combine
 from test_discussion import fake_search
 
@@ -20,6 +26,156 @@ ARGS=Namespace(keyword="耳机选购",limit=12,sample=4,comments=16,sampling="ex
 
 
 class Selection(unittest.TestCase):
+    def test_content_words_required_even_with_known_counts(self):
+        rows=[dict(title="咖啡机怎么选",comment_count=200,site="zhihu"),
+              dict(title="耳机选购的预算",site="zhihu")]
+        self.assertEqual(collect.choose_posts(rows,"耳机怎么选",4),rows[1:])
+
+    def test_zhihu_prefers_concrete_problem_over_popular_promo(self):
+        rows=[dict(title="耳机选购全攻略，扫码领取",comment_count=500,site="zhihu"),
+              dict(title="耳机选购预算有限怎么选？",url="https://www.zhihu.com/question/4/answer/8",site="zhihu")]
+        self.assertEqual(collect.choose_posts(rows,"耳机选购",1),rows[1:])
+
+    def test_reserving_slots_preserves_relevance(self):
+        cards=[dict(article(11),title="地铁降噪耳机耳压大怎么办？"),
+               dict(article(12,50),title="地铁站周边有什么好吃的？")]
+        posts=collect.normalize("zhihu",cards)
+        args=Namespace(sample=4,comments=16,keyword="地铁降噪耳机",reserve_zhihu=True)
+        read=Mock(return_value=[])
+        collect.sample_threads("zhihu",posts,args,read)
+        self.assertEqual(read.call_args.args[0]["url"],cards[0]["url"])
+
+    def test_topic_evidence_split_between_title_and_excerpt(self):
+        rows=[dict(article(21),title="如何选择通勤耳机？耳机指南"),
+              dict(article(22,12),title="骑车耳机选购指南",excerpt="上班通勤的预算和需求"),
+              dict(article(23,900),title="耳机广告，扫码领取")]
+        posts=collect.normalize("zhihu",rows)
+        result=collect.choose_posts(posts,"通勤耳机怎么选",1)
+        self.assertEqual(result[0]["url"],rows[1]["url"])
+
+    def test_douyin_single_miss_keeps_budget_and_reports_attempts(self):
+        rows=collect.normalize("douyin",fake_search("douyin",6))
+        args=Namespace(keyword="主题",sample=4,comments=16)
+        for miss in ([],RuntimeError("EMPTY_RESULT"),RuntimeError("COMMENTS_CLOSED")):
+            read=Mock(side_effect=[["分享"],miss,["怎么买"],["很好"]])
+            result=collect.sample_threads("douyin",rows,args,read)
+            self.assertEqual(len(result["comment_checks"]),4)
+            self.assertEqual(read.call_count,4)
+            self.assertEqual(len({c.args[0]["url"] for c in read.call_args_list}),4)
+            self.assertNotIn("detail_stop",result)
+
+    def test_douyin_stops_on_uncertain_or_blocked_page(self):
+        for code in ["RATE_LIMITED","AUTH_REQUIRED","ACCESS_DENIED","SECURITY_BLOCK","TIMEOUT","UNAVAILABLE","REPEATED_NOT_VISIBLE"]:
+            rows=collect.normalize("douyin",fake_search("douyin",5))
+            read=Mock(side_effect=[[],[] if code=="REPEATED_NOT_VISIBLE" else RuntimeError(code)])
+            info=collect.sample_threads("douyin",rows,Namespace(keyword="主题",sample=4,comments=16),read)
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(info["detail_stop"],code)
+            self.assertEqual(sum("selection_reason" in row for row in rows),2)
+
+    def test_zhihu_miss_streak_includes_main_query(self):
+        posts=collect.normalize("zhihu",fake_search("zhihu",3))
+        args=Namespace(keyword="主题",comments=16,sample=3,previous_blank=True)
+        read=Mock(return_value=[])
+        info=collect.sample_threads("zhihu",posts,args,read)
+        read.assert_called_once()
+        self.assertEqual(info["detail_stop"],"REPEATED_NOT_VISIBLE")
+
+    def test_only_confirmed_empty_search_can_trigger_fallback(self):
+        from test_discussion import batch
+        first,second=batch({"zhihu":0}),batch({"zhihu":1})
+        second["keyword"]="耳机怎么选"
+        a=Namespace(**vars(ARGS),zhihu_related=second["keyword"],account=None)
+        data=dict(active={"zhihu":"a"},accounts={"a":dict(kind="opencli")})
+        hist=sampling.History("test")
+        with tempfile.TemporaryDirectory() as tmp,patch.object(search,"invoke",return_value=second) as invoke:
+            for code in ("AUTH_REQUIRED","ACCESS_DENIED","SECURITY_BLOCK","PAGE_NOT_READY","NO_VALID_CARDS","RATE_LIMITED","UNAVAILABLE"):
+                first["sites"]["zhihu"]["status"]=code
+                self.assertIsNone(search.supplement(first,data,a,hist,hist,Path(tmp)))
+                invoke.assert_not_called()
+            first["sites"]["zhihu"]["status"]="EMPTY_RESULT"
+            search.supplement(first,data,a,hist,hist,Path(tmp))
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[3].sample,4)
+
+    def test_supplement_failure_is_disclosed_without_altering_primary(self):
+        from test_discussion import batch
+        main,extra=batch({"douyin":1}),batch({"zhihu":0})
+        extra["sites"]["zhihu"]["status"]="ACCESS_DENIED"
+        extra["keyword"]="补充词"
+        ev=dual.prepare([main],[extra])
+        labels=dict(topics={"主题":["D01"]},ignore={"记录":["D01"]},needs={})
+        output=dual.analyse(ev,labels)
+        self.assertEqual(output["quality"]["primary"]["comments"],0)
+        self.assertEqual(output["supplements"][0]["checks"]["zhihu"]["status"],"ACCESS_DENIED")
+        self.assertIn("访问受限",dual.render(output))
+
+    def test_checked_empty_history_skips_legacy_posts(self):
+        from test_discussion import batch
+        b=batch({"douyin":3})
+        b["sites"]["douyin"]["detail_errors"]=["D01 comments NOT_VISIBLE","D02 comments RATE_LIMITED"]
+        with tempfile.TemporaryDirectory() as tmp:
+            hist=sampling.History("test",Path(tmp))
+            hist.annotate(b)
+            hist.save()
+            hist=sampling.History("test",Path(tmp))
+            self.assertEqual(sampling.prefer_new(b["items"],hist.recent()),b["items"][1:])
+            hist.now += sampling.DAY
+            self.assertFalse(hist.recent())
+
+    def test_browser_handles_single_blank_and_missing_permission(self):
+        page=Mock()
+        page.goto.return_value.status=200
+        page.evaluate.side_effect=[[],[],["问题"],"ACCESS_DENIED"]
+        args=Namespace(keyword="主题",sample=4,comments=16,recent=set())
+        cards=fake_search("douyin",5)
+        result=local_browser.read_details(page,"douyin",cards,args,ValueError)
+        self.assertEqual(page.goto.call_count,3)
+        self.assertEqual(result["detail_stop"],"ACCESS_DENIED")
+        self.assertEqual(sum(len(r.get("comments",[])) for r in cards),1)
+
+    def test_zhihu_conditional_query_budget_and_separation(self):
+        from test_discussion import batch
+        extra=batch({"zhihu":1})
+        extra["keyword"]="耳机怎么选"
+        extra["items"][0]["url"]="https://zhuanlan.zhihu.com/p/600"
+        extra["items"][0]["sample_comments"]=["求推荐"]
+        a=Namespace(**vars(ARGS),zhihu_related=extra["keyword"],account=None,reserve_zhihu=True)
+        data=dict(active={"zhihu":"a"},accounts={"a":dict(kind="opencli")})
+        hist=sampling.History(a.keyword)
+        prev=sampling.History(extra["keyword"])
+        with tempfile.TemporaryDirectory() as tmp,patch.object(search,"invoke",return_value=extra) as invoke:
+            for known in (0,1,2,3,4):
+                cards=[article(i,3 if i<=known else None) for i in range(1,7)]
+                with patch.object(collect,"zhihu_search",return_value=cards),patch.object(collect,"opencli_comments",return_value=["赞"]):
+                    info,posts=collect.fetch([],"zhihu",a)
+                primary=dict(time=extra["time"],keyword=a.keyword,sites={"zhihu":info},items=posts)
+                res=search.supplement(primary,data,a,hist,prev,Path(tmp))
+                if known==4:
+                    self.assertIsNone(res)
+                    invoke.assert_not_called()
+                    continue
+                invoke.assert_called_once()
+                params=invoke.call_args.args[3]
+                self.assertEqual(params.sample+len(info["comment_checks"]),4)
+                self.assertEqual(params.keyword,extra["keyword"])
+                self.assertEqual(params.sampling,"light")
+                blocked=set(json.loads(params.recent_file.read_text()))
+                self.assertFalse(sampling.prefer_new(posts,blocked))
+                joined=dual.prepare([primary],[res])
+                self.assertEqual(len(joined["report"]["items"]),6)
+                self.assertEqual(sum(c["extra"] for c in joined["comments"]),1)
+                invoke.reset_mock()
+                for code in ("AUTH_OR_ACCESS","RATE_LIMITED","SECURITY_BLOCK","UNAVAILABLE"):
+                    info["detail_stop"]=code
+                    self.assertIsNone(search.supplement(primary,data,a,hist,prev,Path(tmp)))
+                    invoke.assert_not_called()
+                info.pop("detail_stop")
+                a.zhihu_related=None
+                self.assertIsNone(search.supplement(primary,data,a,hist,prev,Path(tmp)))
+                invoke.assert_not_called()
+                a.zhihu_related=extra["keyword"]
+
     def test_denominator_includes_praise_not_post_titles_or_supplements(self):
         from test_discussion import batch
         main=batch({"douyin":1})

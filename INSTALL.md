@@ -10,10 +10,10 @@
 
 ## 2. 获取并检查技能
 
-请自行下载对应的 [v1.4.0 发布文件](https://github.com/Raphaelcn7/social-discussion-top10/releases/tag/v1.4.0)，保存在新建的临时目录，核对 [SHA256SUMS.txt](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.4.0/SHA256SUMS.txt)。校验不一致则停止。解压后进入含 `SKILL.md` 的 `social-discussion-top10` 目录，先查看技能和安装脚本再运行。勿直接执行管道中的远程代码。
+请自行下载对应的 [v1.5.0 发布文件](https://github.com/Raphaelcn7/social-discussion-top10/releases/tag/v1.5.0)，保存在新建的临时目录，核对 [SHA256SUMS.txt](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.5.0/SHA256SUMS.txt)。校验不一致则停止。解压后进入含 `SKILL.md` 的 `social-discussion-top10` 目录，先查看技能和安装脚本再运行。勿直接执行管道中的远程代码。
 
-- [通用包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.4.0/social-discussion-top10.zip)
-- [WorkBuddy 包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.4.0/social-discussion-top10-workbuddy.zip)
+- [通用包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.5.0/social-discussion-top10.zip)
+- [WorkBuddy 包](https://github.com/Raphaelcn7/social-discussion-top10/releases/download/v1.5.0/social-discussion-top10-workbuddy.zip)
 
 Windows 可用 `Invoke-WebRequest`、`Get-FileHash -Algorithm SHA256`、`Expand-Archive`。macOS 和 Linux 可用 `curl -fL`、`shasum -a 256` 或 `sha256sum`、`unzip`。同名文件夹已有不同版本时保留旧版，未经同意不要覆盖。
 

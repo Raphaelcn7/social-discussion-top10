@@ -70,7 +70,12 @@ def prepare(batches, extras=()):
         times.append(datetime.fromisoformat(batch["time"]))
         if (max(times)-min(times)).total_seconds() > 3600:
             raise ValueError("补充评论须来自同一轮检索，一小时内")
-        sources.append(dict(keyword=batch["keyword"], time=batch["time"]))
+        checks = {}
+        for site, info in batch["sites"].items():
+            checks[site] = {"status":info["status"],"stop":info.get("detail_stop"),
+                            "checked":len(info["comment_checks"]) if "comment_checks" in info else None,
+                            "comments":sum(len(r.get("sample_comments",[])) for r in batch["items"] if r["site"]==site)}
+        sources.append(dict(keyword=batch["keyword"],time=batch["time"],checks=checks))
         for row in batch["items"]:
             if row.get("sample_comments"):
                 add(row, False)
@@ -186,6 +191,7 @@ def analyse(bundle, labels):
                     rate=round(100*len(qs)/len(rows),2) if rows else None)
     comments = bundle["comments"]
     quality = dict(all=metrics(comments), primary=metrics([c for c in comments if not c["extra"]]),
+                   extra=metrics([c for c in comments if c["extra"]]),
                    by_site={s:metrics([c for c in comments if posts[c["parent"]]["site"]==s]) for s in SITES},
                    by_post={p:metrics([c for c in comments if c["parent"]==p])
                             for p in dict.fromkeys(c["parent"] for c in comments)})
@@ -212,12 +218,23 @@ def render(result):
         if "new_texts" in site_info and c["raw"]:
             info += f"本轮主样本中，同帖同文首次收录 {site_info['new_texts']} 条，历史重复 {site_info['repeat_texts']} 条。"
         if site_info.get("recent_skipped"):
-            info += f"跳过近期已有评论的 {site_info['recent_skipped']} 帖。"
+                info += f"跳过近期已检查的 {site_info['recent_skipped']} 帖。"
         if metric["comments"]:
             info += f"有效提问 {metric['questions']} 条（{metric['rate']:.1f}%），来自 {metric['asking_posts']} 帖。"
         lines.append(f"- {name}　{info}")
     for supplement in result["supplements"]:
         lines.append(f"- 补充来源　{escape(supplement['keyword'])}，{escape(supplement['time'])}。只补充评论。")
+        for site, info in supplement.get("checks",{}).items():
+            state = info["stop"] or info["status"]
+            message = {"OK":"检索成功","EMPTY_RESULT":"未返回结果","ACCESS_DENIED":"访问受限",
+                       "AUTH_REQUIRED":"需登录","AUTH_OR_ACCESS":"登录或权限受限",
+                       "SECURITY_BLOCK":"需验证","RATE_LIMITED":"限流","UNAVAILABLE":"无法确认页面",
+                       "REPEATED_NOT_VISIBLE":"连续两帖评论不可见，已停止"}.get(state,escape(state))
+            checked = f"检查 {info['checked']} 帖，" if info["checked"] is not None else ""
+            lines.append(f"  - {SITES[site]}　{checked}取得 {info['comments']} 条原始评论。{message}。")
+    extra = result["quality"].get("extra")
+    if extra and extra["comments"]:
+        lines += ["",f"补充样本提问率为 {extra['questions']}/{extra['comments']}（{extra['rate']:.1f}%），不计入主样本提问率。"]
     q = result["quality"]["primary"]
     if q["comments"]:
         lines += ["", f"主样本提问率为 {q['questions']}/{q['comments']}（{q['rate']:.1f}%）。"

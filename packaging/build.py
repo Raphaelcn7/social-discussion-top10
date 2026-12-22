@@ -16,7 +16,7 @@ WB = """display_name: 三平台热议榜
 display_name_en: Social Discussion Top 10
 description_zh: 汇总三站内容与真实提问，分别列出热度、需求前十和选题机会。
 description_en: Rank topic popularity and audience questions, then identify editorial opportunities with sources.
-version: "1.4.0"
+version: "1.5.0"
 author: Raphaelcn7
 examples_zh:
   - 用三平台热议榜查降噪耳机，给我前十和原帖。

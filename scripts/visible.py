@@ -8,13 +8,17 @@ from urllib.parse import quote, urlsplit
 
 
 READ_COMMENTS = r"""
-({site, path, limit}) => {
-  const body = (document.body?.innerText || '').slice(0,1500);
+({site, path, limit, final=false}) => {
+  const visible = el=>!!el?.getClientRects().length;
+  const overlay = [...document.querySelectorAll('[role="dialog"],.signFlowModal,.SignFlow,[class*="login-mask"],[class*="login-modal"]')]
+      .filter(visible).map(n=>n.innerText).join('\n');
+  const body = overlay + '\n' + (document.body?.innerText || '').slice(0,1500);
   if (/安全验证|请完成验证|拖动滑块|访问异常|验证码验证/.test(body) ||
       /\/(verify|captcha|challenge)\b/.test(location.pathname)) return 'SECURITY_BLOCK';
   if (/过于频繁|请求频繁|访问频繁/.test(body)) return 'RATE_LIMITED';
   if (/拒绝访问|禁止访问|访问受限|暂时无法访问|访问被限制|Access Denied/i.test(body)) return 'ACCESS_DENIED';
-  if (/登录后查看评论|请先登录|扫码登录|验证码登录|登录后才能|登录后可查看/.test(body) ||
+  if (/登录后查看评论|请先登录|扫码登录|验证码登录|登录后才能|登录后可查看|登录后浏览|登录后可见/.test(body) ||
+      /登录|验证身份/.test(overlay) ||
       /\/(passport|login|signin)\b/.test(location.pathname)) return 'AUTH_REQUIRED';
   const article=site==='zhihu' && /^\/p\/\d+$/.test(path);
   const hosts=article?['zhuanlan.zhihu.com']:[site+'.com','www.'+site+'.com'];
@@ -29,6 +33,26 @@ READ_COMMENTS = r"""
     zhihu: '.Comments-container .CommentItem-content, .Comments-container .CommentContent'
   }[site];
   const comments = [];
+  if (site==='douyin') {
+    const areas=[...document.querySelectorAll('[data-e2e="comment-list"],[data-e2e="comment-container"],[data-e2e="comment-header"]')].filter(visible);
+    const notices=[];
+    for(const area of areas) {
+      const walker=document.createTreeWalker(area,NodeFilter.SHOW_TEXT);
+      for(let n=walker.nextNode();n;n=walker.nextNode()) {
+        if(!visible(n.parentElement) || n.parentElement.closest('[data-e2e="comment-item"],[data-e2e="comment-level-1"],[data-e2e="comment-content"],[contenteditable]')) continue;
+        notices.push(n.textContent.trim());
+      }
+    }
+    if(notices.some(t=>/登录后|请先登录/.test(t))) return 'AUTH_REQUIRED';
+    if(notices.some(t=>/请完成验证|安全验证|拖动滑块/.test(t))) return 'SECURITY_BLOCK';
+    if(notices.some(t=>/访问受限|拒绝访问|暂时无法访问/.test(t))) return 'ACCESS_DENIED';
+    if(notices.some(t=>/访问频繁|请求频繁|操作频繁|过于频繁|稍后重试/.test(t))) return 'RATE_LIMITED';
+    if(![...document.querySelectorAll('[data-e2e="comment-item"]')].some(visible)) {
+      if(notices.some(t=>/^(作者已关闭评论|评论已关闭|暂不支持评论|评论区已关闭)/.test(t))) return 'COMMENTS_CLOSED';
+      if(final && notices.some(t=>/^(暂无评论|还没有评论|暂时没有评论|还没有人评论|暂无相关评论)/.test(t))) return 'EMPTY_RESULT';
+      if(final && !areas.length && !visible(document.querySelector('[data-e2e="video-desc"],[data-e2e="video-detail"],[data-e2e="video-player"]'))) return 'UNAVAILABLE';
+    }
+  }
   const used = new Set();
   const nodes = [...document.querySelectorAll(selector)];
   if (site === 'douyin') {
@@ -62,8 +86,12 @@ READ_COMMENTS = r"""
     const area = document.querySelector('.Comments-container');
     const hint = area?.innerText || '';
     if (/登录后(查看|阅读)评论|请先登录/.test(hint)) return 'AUTH_REQUIRED';
+    if (/过于频繁|稍后重试/.test(hint)) return 'RATE_LIMITED';
+    if (/安全验证|请完成验证/.test(hint)) return 'SECURITY_BLOCK';
+    if (/访问受限|拒绝访问/.test(hint)) return 'ACCESS_DENIED';
     if (/暂时无法查看|评论已关闭|禁止评论|评论区已关闭/.test(hint)) return 'COMMENTS_CLOSED';
     if (/还没有评论|暂无评论|暂时没有评论|目前没有评论/.test(hint)) return 'EMPTY_RESULT';
+    if (final && !visible(area) && !visible(document.querySelector('.AnswerItem,.Post-Main,.Post-RichText'))) return 'UNAVAILABLE';
   }
   return comments;
 }
@@ -124,7 +152,7 @@ def opencli_comments(command, url, limit):
         rows = evaluate(run, READ_COMMENTS, payload)
         if rows == []:
             time.sleep(3)  # One local layout check; never reload the page.
-            rows = evaluate(run, READ_COMMENTS, payload)
+            rows = evaluate(run, READ_COMMENTS, dict(payload,final=True))
         if not isinstance(rows, list) or not all(isinstance(r, str) for r in rows):
             raise RuntimeError("UNAVAILABLE")
         return rows[:limit]

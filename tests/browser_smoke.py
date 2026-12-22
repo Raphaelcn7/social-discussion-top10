@@ -69,6 +69,15 @@ def run():
                     assert page.evaluate(local.READ_COMMENTS,dict(spec,limit=8))==["求操作步骤"]
                     page.set_content(html.replace("comment-item-stats-container","other"))
                     assert page.evaluate(local.READ_COMMENTS,spec)==[]
+                    for notice,code in [("暂无评论","EMPTY_RESULT"),("作者已关闭评论","COMMENTS_CLOSED"),
+                                        ("登录后查看评论","AUTH_REQUIRED"),("请求频繁","RATE_LIMITED"),
+                                        ("验证后继续，请完成验证","SECURITY_BLOCK")]:
+                        page.set_content('<div data-e2e="comment-list">'+notice+'</div>')
+                        assert page.evaluate(local.READ_COMMENTS,dict(spec,final=True))==code
+                    page.set_content('<main></main>')
+                    assert page.evaluate(local.READ_COMMENTS,dict(spec,final=True))=="UNAVAILABLE"
+                    page.set_content(html+'<div role="dialog">请登录</div>')
+                    assert page.evaluate(local.READ_COMMENTS,spec)=="AUTH_REQUIRED"
                 page.set_content("<main>安全验证</main>" + COMMENTS[site])
                 assert page.evaluate(local.READ_COMMENTS,spec)=="SECURITY_BLOCK"
                 if site=="zhihu":

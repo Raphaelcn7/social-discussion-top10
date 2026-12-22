@@ -1,4 +1,5 @@
 """Per-query local history. Persist digests, never raw text, profile names or cookies."""
+import argparse
 from hashlib import sha256
 import json
 import os
@@ -17,6 +18,8 @@ def add_options(parser):
     parser.add_argument("--sampling", choices=PRESETS, default="standard")
     parser.add_argument("--sample", type=int, choices=range(6))
     parser.add_argument("--comments", type=int, choices=range(17))
+    parser.add_argument("--reserve-zhihu", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--previous-blank", action="store_true", help=argparse.SUPPRESS)
 
 
 def resolve(args):
@@ -49,7 +52,12 @@ def comment_key(row, text):
 
 
 def prefer_new(posts, recent):
-    return [p for p in posts if post_key(p) not in recent]
+    return [p for p in posts if post_key(p) not in recent and
+            (p["site"] != "zhihu" or question_key(p) not in recent)]
+
+
+def question_key(row):
+    return digest("thread|" + row["url"].split("/answer/")[0])
 
 
 class History:
@@ -84,6 +92,7 @@ class History:
         stamp = int(when.timestamp())
         if stamp > self.now:
             raise ValueError("历史样本时间晚于当前时间")
+        self.remember_checks(report, stamp)
         if "report" in data:
             for comment in data["comments"]:
                 self.add(data["posts"][comment["parent"]], sample_text(comment["text"]), stamp)
@@ -95,7 +104,21 @@ class History:
     def recent(self):
         return {key for key, stamp in self.posts.items() if self.now-stamp < DAY}
 
+    def remember_checks(self, report, stamp):
+        """Avoid re-opening recently checked empty threads, even on pre-status exports."""
+        if not 0 <= self.now-stamp < DAY:
+            return
+        for row in report["items"]:
+            if row["site"] not in ("douyin","zhihu"):
+                continue
+            errors = report["sites"][row["site"]].get("detail_errors", [])
+            if any(f"{row['id']} comments {code}" in errors
+                   for code in ("NOT_VISIBLE","EMPTY_RESULT","COMMENTS_CLOSED")):
+                key = post_key(row)
+                self.posts[key] = max(stamp, self.posts.get(key, 0))
+
     def annotate(self, report):
+        self.remember_checks(report, self.now)
         seen = set(self.comments)
         for site, info in report["sites"].items():
             if info["status"] != "OK":
@@ -113,7 +136,7 @@ class History:
             info["repeat_texts"] = len(current & seen)
 
     def save(self):
-        if not self.path or not self.comments:
+        if not self.path or not self.posts:
             return
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=self.path.parent, delete=False, encoding="utf-8") as out:

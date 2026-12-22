@@ -161,18 +161,22 @@ def markdown(result):
             source = "读取搜索页摘要" if site=="zhihu" else "抽查正文"
             msg += f"{source} {info['excerpts']} 篇、评论 {info['sample_comments']} 条。"
             if info.get("comment_candidates") == 0:
-                msg += "没有可抽查的专栏或回答，未请求评论。"
-            elif site=="zhihu" and info.get("comment_checks"):
+                msg += "没有可抽查的新来源，未请求评论。"
+            elif info.get("comment_checks"):
                 checks = info["comment_checks"]
                 msg += f"检查 {len(checks)} 个评论区，{sum(v=='OK' for v in checks.values())} 个读到正文。"
             errors = info.get("detail_errors", [])
-            if site=="zhihu":
+            if site=="zhihu" or (site=="douyin" and "comment_checks" in info):
                 for code, label in (("EMPTY_RESULT","未返回公开评论"),("COMMENTS_CLOSED","评论已关闭"),
                                     ("NOT_VISIBLE","评论正文不可见")):
                     n = sum(e.endswith("comments "+code) for e in errors)
                     if n:
                         msg += f"{n} 篇{label}。"
                 errors = [e for e in errors if not e.endswith(("comments EMPTY_RESULT","comments COMMENTS_CLOSED","comments NOT_VISIBLE"))]
+                if info.get("detail_stop")=="REPEATED_NOT_VISIBLE":
+                    msg += "连续两帖未见评论正文，已停止该站详情读取。"
+                elif info.get("detail_stop") in ("UNAVAILABLE","TIMEOUT","BAD_RESPONSE"):
+                    msg += "页面或响应无法确认，已停止该站详情读取。"
             for code, detail in (("SECURITY_BLOCK", "需验证"), ("AUTH_REQUIRED","需登录"),
                                  ("RATE_LIMITED","限流"), ("NOT_VISIBLE","后续帖子评论不可见" if info["sample_comments"] else "未见可读取的评论"),
                                  ("ACCESS_DENIED","访问受限"), ("AUTH_OR_ACCESS","评论接口登录或权限受限")):
